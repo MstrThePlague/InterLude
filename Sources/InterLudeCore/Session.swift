@@ -13,6 +13,12 @@ public struct SessionSettings: Sendable {
     /// A looping sound to play in place of muted bulletins; nil plays silence.
     public var ambience: URL?
     public var profile: StationProfile
+    /// An earlier programme to play from its start, with bulletins skipped. Nil plays live.
+    public var replay: Programme?
+    /// Play `replay` from BBC Sounds rather than the live origin (which keeps only about 11 hours).
+    public var onDemand = false
+    /// Seconds into `replay` to start from.
+    public var startOffset = 0.0
     public init(station: Station, profile: StationProfile = StationProfile()) {
         self.station = station; self.profile = profile
         delaySeconds = profile.delaySeconds; muteNews = profile.muteNews
@@ -44,18 +50,46 @@ public struct SessionStatus: Sendable {
     /// The playout clock fell badly behind (for example after the Mac slept). The caller should start a new session.
     public var needsRestart = false
     public var learningJingle = false
+    /// An on-demand programme has played to its end.
+    public var finished = false
     /// On-device speech model for finding the newsreader's sign-off: checking, installing, ready or unavailable.
     public var speechModel = "unavailable"
+    /// Set while an earlier programme is playing.
+    public var replay: ReplayStatus?
     public init() {}
+}
+
+/// Where the listener is in an earlier programme, and what has been cut out of it.
+public struct ReplayStatus: Sendable, Equatable {
+    public var programme: Programme
+    /// The broadcast time the listener is hearing.
+    public var heard: Date
+    /// How far ahead of the listener the analysis has got.
+    public var analysedThrough: Date
+    public var skipCount = 0
+    public var skippedSeconds = 0.0
+    /// Seconds of news cut out at the point the listener has just passed, shown for a few seconds after.
+    public var justSkipped: Double?
+    /// Bulletins found so far, as broadcast times.
+    public var news: [ClosedRange<Date>] = []
+    public init(programme: Programme, heard: Date, analysedThrough: Date) {
+        self.programme = programme; self.heard = heard; self.analysedThrough = analysedThrough
+    }
 }
 
 /// One playing session: ingest, analysis, playout clock, and the responses the local server gives.
 public actor PlayerSession {
     public let token: String
+    /// What the player is being served, as bar heights by playback time, for the panel's backdrop.
+    public nonisolated let tape = SpectrumTape()
     private let catalogue: Catalogue
     private var settings: SessionSettings
     private var store: SegmentStore?
     private var playout: Playout?
+    private var replay: ReplayPlayout?
+    private var replayServed: [Int: ReplaySegment] = [:]     // output index to what it carries, for recent requests
+    private var replayCache: [Int: Data] = [:]
+    private var endServedAt: Date?                          // when the player fetched an episode's last segment
     private var detector: NewsDetector
     private var liveEdge = 0
     private var analysedThrough = 0
@@ -86,6 +120,10 @@ public actor PlayerSession {
     private var signedOff: Set<UUID> = []
     private var listenedTo: Set<UUID> = []
     private var lastMono: [Float] = []
+    // Earlier programmes: the last few minutes of audio, to listen for the newsreader at every slot.
+    private var slotAudio: [Float] = []
+    private var slotAudioEnd: Double = 0
+    private var checkedSlots: Set<Int> = []
 
     private var tracks: [(observedAt: Date, track: NowPlaying)] = []     // metadata as seen live, shown after the delay
     private var notices: [String] = []
@@ -102,16 +140,47 @@ public actor PlayerSession {
     // MARK: Lifecycle
 
     public func start() async throws {
-        let client = PlaylistClient()
-        let (pl, base) = try await client.fetch(catalogue: catalogue, station: settings.station, bitrate: settings.bitrate)
-        guard let name = pl.names.first, let (prefix, _) = HLS.splitName(name) else { throw FetchError.unhealthy("Unreadable playlist") }
-        self.base = base; self.segmentPrefix = prefix
-        loadAmbience()
-        liveEdge = pl.lastSequence
         let dir = cacheRoot.appendingPathComponent(settings.station.serviceId, isDirectory: true)
-        let store = SegmentStore(directory: dir, base: base, prefix: prefix)
+        let store: SegmentStore
+        if settings.onDemand, let prog = settings.replay {
+            // The episode's segments are put on the broadcast clock (segment 1 at the programme's first segment), so
+            // the detector's slot times, the playout and the log all work as they do for the live origin.
+            guard let vid = prog.versionId else { throw FetchError.unhealthy("\(prog.title) isn't available on demand.") }
+            let od = try await OnDemand.resolve(versionId: vid, bitrate: settings.bitrate)
+            liveEdge = prog.firstSegment + od.count - 1
+            store = SegmentStore(directory: dir, base: od.base, prefix: od.prefix, offset: prog.firstSegment - od.first)
+        } else {
+            let client = PlaylistClient()
+            let (pl, base) = try await client.fetch(catalogue: catalogue, station: settings.station, bitrate: settings.bitrate)
+            guard let name = pl.names.first, let (prefix, _) = HLS.splitName(name) else { throw FetchError.unhealthy("Unreadable playlist") }
+            self.base = base; self.segmentPrefix = prefix
+            liveEdge = pl.lastSequence
+            store = SegmentStore(directory: dir, base: base, prefix: prefix)
+        }
+        loadAmbience()
         await store.clear()
         self.store = store
+        if let prog = settings.replay {
+            try await startReplay(prog, store: store)
+        } else {
+            try await startLive(store: store)
+        }
+        if !settings.onDemand { tasks.append(Task { await self.pollLoop() }) }
+        tasks.append(Task { await self.emitLoop() })
+        if settings.replay == nil { tasks.append(Task { await self.metadataLoop() }) } else { tasks.append(Task { await self.aheadLoop() }) }
+        if settings.muteNews && settings.profile.idents.isEmpty && !settings.onDemand { tasks.append(Task(priority: .utility) { await self.learnJingleFromRewind() }) }
+        if settings.station.kind == .music, transcriber == nil {
+            let stt = NewsTranscriber()
+            transcriber = stt
+            speechState = "checking"
+            tasks.append(Task(priority: .utility) {
+                let ok = await stt.prepare(install: true)
+                await self.setSpeechState(ok ? "ready" : "unavailable")
+            })
+        }
+    }
+
+    private func startLive(store: SegmentStore) async throws {
         var p = Playout(liveEdge: liveEdge, delaySeconds: settings.delaySeconds, maxMuteSeconds: settings.profile.detector.maxMuteSeconds)
         let first = p.next
         // Fetch from two minutes before the first listed segment up to the live edge, then analyse before starting.
@@ -126,19 +195,108 @@ public actor PlayerSession {
         playout = p
         running = true
         state = .playing
-        tasks.append(Task { await self.pollLoop() })
-        tasks.append(Task { await self.emitLoop() })
-        tasks.append(Task { await self.metadataLoop() })
-        if settings.muteNews && settings.profile.idents.isEmpty { tasks.append(Task(priority: .utility) { await self.learnJingleFromRewind() }) }
-        if settings.station.kind == .music {
-            let stt = NewsTranscriber()
-            transcriber = stt
-            speechState = "checking"
-            tasks.append(Task(priority: .utility) {
-                let ok = await stt.prepare(install: true)
-                await self.setSpeechState(ok ? "ready" : "unavailable")
-            })
+    }
+
+    // MARK: Earlier programmes
+
+    /// Segments of analysis kept ahead of the listener in an earlier programme (about ten minutes), so a bulletin's
+    /// end is known before the listener reaches its start.
+    static let replayAhead = 90
+    /// A segment's verdict is final once the analysis is this many segments past it (the theme, the newsreader's
+    /// opening and the 45 s release rule all settle within that).
+    static let replaySettle = 10
+
+    /// Plays `prog` from its start. The analysis starts two minutes earlier, as live, and gets about four minutes
+    /// ahead before the first segment is listed, so a bulletin at the top of the programme is skipped from the start.
+    private func startReplay(_ prog: Programme, store: SegmentStore) async throws {
+        let first = prog.firstSegment + max(0, Int(settings.startOffset / segmentDuration))
+        guard first <= liveEdge else { throw FetchError.unhealthy("\(prog.title) hasn't started yet.") }
+        // An episode has no audio before its start, so its analysis starts there.
+        let from = settings.onDemand ? max(prog.firstSegment, first - 20) : first - 20, to = min(liveEdge, first + 40)
+        do { _ = try await store.segment(from); _ = try await store.segment(first) }
+        catch {
+            throw FetchError.unhealthy(settings.onDemand ? "\(prog.title) couldn't be fetched on demand."
+                                                         : "\(prog.title) is no longer available. The BBC keeps about the last 11 hours.")
         }
+        analysedThrough = from - 1
+        await withTaskGroup(of: Void.self) { g in
+            for i in from...to { g.addTask { _ = try? await store.segment(i) } }
+        }
+        if settings.station.kind == .music {
+            // Ready the transcriber first when its model is already installed, so the first bulletin's sign-off is heard.
+            let stt = NewsTranscriber()
+            if await stt.prepare(install: false) { transcriber = stt; speechState = "ready" }
+        }
+        replay = ReplayPlayout(start: first, maxSkipSeconds: settings.profile.detector.maxMuteSeconds)
+        await analyse(upTo: to)
+        guard var p = replay else { return }
+        for _ in 0..<6 { await tickReplay(&p) }
+        replay = p
+        running = true
+        state = .playing
+        write(["event": "replayStart", "programme": prog.id, "start": prog.start.timeIntervalSince1970, "station": settings.station.serviceId])
+    }
+
+    /// Keeps the analysis about ten minutes ahead of the listener, faster than real time.
+    private func aheadLoop() async {
+        while !Task.isCancelled && running {
+            guard let store, let p = replay else { return }
+            let target = min(liveEdge, p.source + Self.replayAhead)
+            if analysedThrough >= target { try? await Task.sleep(for: .seconds(2)); continue }
+            let from = analysedThrough + 1, to = min(target, analysedThrough + 10)
+            await withTaskGroup(of: Void.self) { g in
+                for i in from...to { g.addTask { _ = try? await store.segment(i) } }
+            }
+            await analyse(upTo: to)
+            await store.evict(below: p.source - 30, above: Int.max)
+        }
+    }
+
+    /// An on-demand episode has nothing after its last segment.
+    private func reachedEnd(_ p: ReplayPlayout) -> Bool { settings.onDemand && p.source > liveEdge }
+
+    private func tickReplay(_ p: inout ReplayPlayout) async {
+        if reachedEnd(p) { return }
+        let det = detector
+        let skip = settings.muteNews && !settings.profile.shadowMode
+        // At the end of an episode there is nothing more to analyse, so every verdict is final.
+        let frontier = settings.onDemand && analysedThrough >= liveEdge ? liveEdge
+                     : min(analysedThrough - Self.replaySettle, liveEdge - Self.replaySettle)
+        let seg = p.tick(skipNews: skip, frontier: frontier) { det.isNews(segmentStart: HLS.startTime(ofIndex: $0).timeIntervalSince1970) }
+        if let store, !seg.silent, !(await store.has(seg.source)) { _ = try? await store.segment(seg.source) }
+        if let k = p.skips.last, k.out == seg.out {
+            write(["event": "skip", "from": k.from, "segments": k.segments, "station": settings.station.serviceId])
+        }
+        replayServed[seg.out] = seg
+        replayServed = replayServed.filter { $0.key > seg.out - 30 }
+        notices.append(contentsOf: p.takeLog())
+    }
+
+    /// The station segment the listener is hearing: live, a delay behind the edge; in an earlier programme, whatever
+    /// the output segment they are on carries.
+    private func listenerIndex() -> Int? {
+        if let p = replay {
+            let out = p.nextOut - 1 - Playout.headStart
+            return replayServed[out]?.source ?? p.window.first?.source ?? settings.replay?.firstSegment
+        }
+        if let p = playout { return p.next - 1 - Playout.headStart }
+        return settings.replay?.firstSegment
+    }
+
+    /// An output segment of an earlier programme: the station segment it carries (or silence), with timestamps
+    /// that run on continuously across skipped news.
+    private func replaySegmentData(_ out: Int) async -> Data? {
+        if let d = replayCache[out] { return d }
+        guard let seg = replayServed[out], let proto = prototype else { return nil }
+        var frames: [Data]? = nil
+        if !seg.silent, let d = await store?.cached(seg.source), let info = TS.parse(d), !info.frames.isEmpty { frames = info.frames }
+        if frames == nil { frames = silentFrame.map { Array(repeating: $0, count: 300) } }
+        guard let frames else { return nil }
+        let pts = (Int64(out) * Int64(segmentDuration * 90_000) + 900_000) & 0x1_FFFF_FFFF
+        let d = TS.build(frames: frames, startPTS: pts, prototype: proto, patCC: UInt8(out & 0xF), pmtCC: UInt8(out & 0xF))
+        replayCache[out] = d
+        replayCache = replayCache.filter { $0.key > out - 12 }
+        return d
     }
 
     public func stop() {
@@ -159,6 +317,7 @@ public actor PlayerSession {
                 let (pl, _) = try await client.fetch(catalogue: catalogue, station: settings.station, bitrate: settings.bitrate)
                 failures = 0
                 if case .failed = state { state = .playing }
+                if replay != nil { liveEdge = max(liveEdge, pl.lastSequence); continue }
                 if pl.lastSequence > liveEdge {
                     let newEdge = pl.lastSequence
                     let old = liveEdge
@@ -189,6 +348,7 @@ public actor PlayerSession {
                 needsRestart = true; deadline = clock.now + .seconds(segmentDuration); continue
             }
             deadline += .seconds(segmentDuration)
+            if var r = replay { await tickReplay(&r); replay = r; continue }
             guard var p = playout else { continue }
             await tick(&p)
             playout = p
@@ -257,6 +417,7 @@ public actor PlayerSession {
                 let newMono = updateIdents(chunkStart: chunkStart, buffers: buffers)
                 logBlocks()
                 rejudgePending()
+                if replay != nil { await listenAtSlots(chunkStart: chunkStart, newMono: newMono) }
                 await listenForNewsreader(chunkStart: chunkStart, newMono: newMono)
             }
             analysedThrough = chunkEnd
@@ -294,8 +455,8 @@ public actor PlayerSession {
         if monoTail.count > Int(30 * rate) { monoTail.removeFirst(monoTail.count - Int(30 * rate)) }
         let chunkEnd = chunkStart + Double(newMono.count) / rate
         let tailStart = chunkEnd - Double(monoTail.count) / rate
-        guard let stt = transcriber, speechState == "ready", let p = playout else { return }
-        let listener = HLS.startTime(ofIndex: p.next - 1 - Playout.headStart).timeIntervalSince1970
+        guard let stt = transcriber, speechState == "ready", let heard = listenerIndex() else { return }
+        let listener = HLS.startTime(ofIndex: heard).timeIntervalSince1970
         guard let b = detector.blocks.last(where: { !$0.falseStart && !signedOff.contains($0.id) && ($0.isOpen || ($0.end ?? 0) > listener) }) else {
             blockAudioFor = nil; blockAudio = []; return
         }
@@ -336,10 +497,47 @@ public actor PlayerSession {
         rejudgePending()
     }
 
+    /// In an earlier programme the analysis is minutes ahead of the listener, so it can afford to transcribe around
+    /// every bulletin slot, from a minute before to two minutes after, and open a block where the newsreader's opening
+    /// is heard. Live, there is not that much time in hand.
+    private func listenAtSlots(chunkStart: Double, newMono: [Float]) async {
+        let rate = 48000.0, before = 60.0, after = 120.0
+        if abs(chunkStart - slotAudioEnd) > 1 { slotAudio = [] }       // a gap: start again
+        slotAudio += newMono
+        slotAudioEnd = chunkStart + Double(newMono.count) / rate
+        let keep = Int((before + after + 20) * rate)
+        if slotAudio.count > keep { slotAudio.removeFirst(slotAudio.count - keep) }
+        guard let stt = transcriber, speechState == "ready" else { return }
+        let audioStart = slotAudioEnd - Double(slotAudio.count) / rate
+        var hour = ((audioStart - after) / 3600).rounded(.down) * 3600
+        while hour <= slotAudioEnd {
+            for m in settings.profile.detector.slotMinutes {
+                let t = hour + Double(m) * 60
+                guard t + after <= slotAudioEnd, t - before >= audioStart - 1, !checkedSlots.contains(Int(t)) else { continue }
+                checkedSlots.insert(Int(t))
+                let from = max(audioStart, t - before)
+                let samples = Array(slotAudio.dropFirst(Int((from - audioStart) * rate)).prefix(Int((t + after - from) * rate)))
+                guard let phrases = try? await stt.transcribe(samples: samples, sampleRate: rate),
+                      let o = NewsPhrases.opening(in: phrases) else { continue }
+                detector.newsreaderOpening(at: from + o - 3)
+                write(["event": "slotOpening", "slot": t, "at": from + o])
+                // A short bulletin can be over within the window: then its sign-off is in this transcript too.
+                if let e = NewsPhrases.signOff(in: phrases, after: o + 45),
+                   let b = detector.blocks.last(where: { !$0.falseStart && abs($0.start - (from + o - 3)) < 1 }) {
+                    detector.endBlock(at: from + e + 0.3, why: "newsreader signed off")
+                    signedOff.insert(b.id)
+                    write(["event": "signOff", "block": b.id.uuidString, "at": from + e])
+                }
+                logBlocks()
+            }
+            hour += 3600
+        }
+    }
+
     /// Segments already listed but not yet fetched follow the latest view of the timeline
     /// (for example when the news theme moves a block's start).
     private func rejudgePending() {
-        guard var p = playout else { return }
+        guard replay == nil, var p = playout else { return }
         let det = detector, mute = settings.muteNews && !settings.profile.shadowMode
         let before = p.window
         p.refreshPending(from: lastServed + 1) { mute && det.isNews(segmentStart: HLS.startTime(ofIndex: $0).timeIntervalSince1970) }
@@ -416,7 +614,7 @@ public actor PlayerSession {
 
     /// "Not news": unmute from the next segment the player fetches, then judge what follows again.
     public func notNews() {
-        let first = lastServed + 1
+        let first = replay != nil ? (replayServed[lastServed + 1]?.source ?? (listenerIndex() ?? 0) + 1) : lastServed + 1
         detector.rejectOpenBlock(at: HLS.startTime(ofIndex: first).timeIntervalSince1970)
         rejudgePending()
         if let b = detector.blocks.last(where: \.falseStart) { write(["event": "falseStart", "block": blockJSON(b)]) }
@@ -425,8 +623,8 @@ public actor PlayerSession {
 
     /// "News got through": the bulletin the listener just heard was not muted. Learn from it.
     public func newsGotThrough() {
-        guard let p = playout else { return }
-        let listener = HLS.startTime(ofIndex: p.next - 1 - Playout.headStart).timeIntervalSince1970
+        guard let heard = listenerIndex() else { return }
+        let listener = HLS.startTime(ofIndex: heard).timeIntervalSince1970
         guard let b = detector.markNewsHeard(listenerTime: listener) else { notices.append("No speech to mark as news"); return }
         write(["event": "marked", "listenerTime": listener, "block": blockJSON(b)])
         learn(from: b)
@@ -538,6 +736,35 @@ public actor PlayerSession {
         var s = SessionStatus()
         s.state = state; s.delaySeconds = settings.delaySeconds; s.muteNews = settings.muteNews
         s.needsRestart = needsRestart; s.learningJingle = learningJingle; s.speechModel = speechState
+        if let r = replay, let prog = settings.replay {
+            let out = r.nextOut - 1 - Playout.headStart
+            let seg = replayServed[out]
+            let playing = seg?.source ?? prog.firstSegment
+            let heard = HLS.startTime(ofIndex: playing).timeIntervalSince1970
+            s.muted = seg?.silent ?? false
+            s.delaySeconds = settings.onDemand ? Date().timeIntervalSince1970 - heard : Double(liveEdge - playing) * segmentDuration
+            // The player starts on a segment about three behind the newest it has fetched, so it plays on that long.
+            s.finished = endServedAt.map { Date().timeIntervalSince($0) > Double(Playout.headStart) * segmentDuration + 2 } ?? false
+            var rs = ReplayStatus(programme: prog, heard: Date(timeIntervalSince1970: heard),
+                                  analysedThrough: HLS.startTime(ofIndex: analysedThrough + 1))
+            let passed = r.skips.filter { $0.out <= out }
+            rs.skipCount = passed.count
+            rs.skippedSeconds = passed.reduce(0) { $0 + $1.seconds }
+            if let k = passed.last, out - k.out < 2 { rs.justSkipped = k.seconds }
+            rs.news = detector.blocks.filter { !$0.falseStart && ($0.end ?? .infinity) > prog.start.timeIntervalSince1970 - 60 }
+                .map { Date(timeIntervalSince1970: $0.start)...Date(timeIntervalSince1970: $0.end ?? HLS.startTime(ofIndex: analysedThrough + 1).timeIntervalSince1970) }
+            s.replay = rs
+            if s.muted, let b = detector.blocks.last(where: { !$0.falseStart && $0.start <= heard && ($0.end ?? .infinity) > heard }) {
+                s.muteElapsed = heard - b.start
+            } else if settings.muteNews && !settings.profile.shadowMode,
+                      let b = detector.blocks.last(where: { !$0.falseStart && $0.start > heard }) {
+                s.muteStartsIn = max(0, floor(b.start / segmentDuration) * segmentDuration - heard)
+            }
+            s.nowPlaying = NowPlaying(artist: prog.subtitle ?? settings.station.name, title: prog.title, imageURL: prog.imageURL)
+            s.recentBlocks = Array(detector.blocks.filter { $0.start >= prog.start.timeIntervalSince1970 - 60 && $0.start <= heard }.suffix(8).reversed())
+            s.notices = notices
+            return s
+        }
         if let p = playout {
             let playing = p.next - 1 - Playout.headStart
             s.muted = p.window.first(where: { $0.index == playing })?.source == .silence
@@ -563,6 +790,11 @@ public actor PlayerSession {
 
     /// Answers a request from the local server. `relative` is the path after the token.
     public func respond(to relative: String) async -> HTTPResponse {
+        if relative == "live.m3u8", let r = replay {
+            var text = HLS.write(mediaSequence: r.mediaSequence, segments: r.window.map(\.out)) { "seg/\($0).ts" }
+            if reachedEnd(r) { text += "#EXT-X-ENDLIST\n" }
+            return HTTPResponse(contentType: "application/vnd.apple.mpegurl", body: Data(text.utf8), noCache: true)
+        }
         if relative == "live.m3u8" {
             guard let p = playout else { return .notFound }
             let text = HLS.write(mediaSequence: p.mediaSequence, segments: p.window.map(\.index)) { "seg/\($0).ts" }
@@ -582,12 +814,23 @@ public actor PlayerSession {
         if relative.hasPrefix("seg/"), relative.hasSuffix(".ts"), let i = Int(relative.dropFirst(4).dropLast(3)) {
             lastServed = max(lastServed, i)
             let listed = playout?.window.first(where: { $0.index == i })
-            if listed?.source == .silence, let d = mutedSegment(i) {
-                return HTTPResponse(contentType: "video/mp2t", body: d)
+            var body: Data?
+            if let r = replay {
+                body = await replaySegmentData(i)
+                if reachedEnd(r), i == r.window.last?.out, endServedAt == nil { endServedAt = Date() }
             }
-            if let d = await store?.cached(i) { return HTTPResponse(contentType: "video/mp2t", body: d) }
-            if let d = replacementSegment(i, frames: silentFrame.map { Array(repeating: $0, count: 300) }) {
-                return HTTPResponse(contentType: "video/mp2t", body: d)
+            else if listed?.source == .silence, let d = mutedSegment(i) { body = d }
+            else if let d = await store?.cached(i) { body = d }
+            else if let d = replacementSegment(i, frames: silentFrame.map { Array(repeating: $0, count: 300) }) { body = d }
+            if let body {
+                if tape.claim(i) {
+                    let tape = tape
+                    Task.detached(priority: .utility) {
+                        guard let info = TS.parse(body), let pcm = try? Decode.pcm(frames: info.frames) else { return }
+                        tape.record(i, Spectrum.frames(pcm))
+                    }
+                }
+                return HTTPResponse(contentType: "video/mp2t", body: body)
             }
         }
         return .notFound
