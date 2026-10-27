@@ -1,8 +1,15 @@
 # InterLude
 
-InterLude is a small macOS menu bar app that plays BBC radio about a minute behind live and quietly mutes the news bulletins. It plays on the Mac itself or on Chromecast speakers and groups.
+InterLude is a small macOS menu bar app that plays BBC radio about a minute behind live and quietly mutes the news bulletins. It plays on the Mac itself or on Chromecast speakers and groups. It also runs as a web app on a Linux server (see [Running the server](#running-the-server)).
 
 I wanted 6 Music in the background all day without the hourly news, so it is tuned for music stations. Speech stations play normally.
+
+<p align="center">
+  <img src="docs/images/mac-playing.png" width="260" alt="The InterLude panel on the Mac playing 6 Music live, with the track, artwork and volume">
+  <img src="docs/images/mac-muted.png" width="260" alt="The panel while a bulletin is muted, with a Not news button">
+  <img src="docs/images/mac-earlier.png" width="260" alt="An earlier programme playing from its start, with two bulletins skipped">
+</p>
+<p align="center"><sub>On the Mac: playing live, muting a bulletin, and an earlier programme with the news cut out.</sub></p>
 
 > **Unofficial.** InterLude is not affiliated with the BBC. It relies on stream addresses the BBC does not document and can change at any time. It sends no telemetry: its only network traffic is to BBC servers, and to speakers and the phone remote on your own network.
 
@@ -12,7 +19,7 @@ I wanted 6 Music in the background all day without the hourly news, so it is tun
 - Recognises each bulletin as it arrives and replaces it with silence, or with ocean waves, a woodland stream or birdsong if you prefer. When the bulletin ends, the station comes back.
 - Plays on the Mac, on a Chromecast, or on a Cast group, and you can switch speaker while it plays.
 - **Earlier** plays a programme from the last 30 days from its start, with the bulletins cut out rather than muted. The last 11 hours come from the live stream; anything older comes from the programme's BBC Sounds episode.
-- A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi.
+- A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi, or from anywhere on your tailnet if the Mac runs Tailscale.
 - Learns a station's news theme from the last few hours of broadcast, the first time you play it (so far proven on 6 Music).
 - Keeps a log of every decision, so a wrong mute can be explained and the rules improved.
 
@@ -41,9 +48,9 @@ The details are in [docs/on-demand.md](docs/on-demand.md).
 
 ### Phone remote
 
-Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install: play and stop, volume, station, speaker, whether a bulletin is muted, and the **Not news** and **News got through** buttons. On an iPhone, Share › Add to Home Screen keeps it as an icon.
+Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install: play and stop, volume, station, speaker, whether a bulletin is muted, and the **Not news** and **News got through** buttons. Its **Earlier** switch lists each day's programmes from the last 30 days; tap one to play it from the start, and the phone shows how far in you are and how much news was skipped. On an iPhone, Share › Add to Home Screen keeps it as an icon.
 
-The remote is served by the same small web server the Chromecasts use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. Playing from the phone always plays live, so if the Mac was on Earlier it switches to Live. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
+The remote is served by the same small web server the Chromecasts use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. In Live, Play on the phone plays live; in Earlier it plays the programme last picked from its start, or live if none was. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
 
 The design, the measurements behind each rule and the mistakes along the way are written up in [docs/findings.md](docs/findings.md).
 
@@ -81,13 +88,75 @@ Builds go to `~/Library/Caches/InterLudeBuild`, because `codesign` rejects files
 
 `./scripts/package-release.sh` builds the app and zips it into `dist/` for a release.
 
-To run the tests:
+To run the tests you also need ffmpeg and the libraries the server's speech models use, from Homebrew:
+
+```
+brew install ffmpeg onnxruntime whisper.cpp
+```
+
+Then:
 
 ```
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-path ~/Library/Caches/InterLudeBuild
 ```
 
 To see the panel's states without playing anything, launch with `--demo=playing`, `--demo=muted`, `--demo=upcoming`, `--demo=error`, `--demo=earlier`, `--demo=earlier-past`, `--demo=replay` or `--demo=settings`.
+
+## Running the server
+
+InterLude also runs as a web app on a Linux machine, so it works with no Mac involved: any phone, tablet or computer plays and controls it in a browser, and it can cast to Chromecasts itself. It uses open models in place of Apple's: YAMNet for speech and music and whisper.cpp for the newsreader, both running on the server's CPU. Nothing is sent to a speech service.
+
+<p align="center">
+  <img src="docs/images/web-phone.png" width="250" alt="The web app on a phone, playing 6 Music live">
+  <img src="docs/images/web-desktop.png" width="560" alt="The web app on a computer, with the Earlier programme list beside the player">
+</p>
+<p align="center"><sub>In a browser: on a phone, and on a computer with yesterday's programmes.</sub></p>
+
+It ships as a Docker image for x86-64 Linux. You need Docker with Compose, and about 1 GB of memory free.
+
+```
+mkdir interlude && cd interlude
+curl -fsSLO https://raw.githubusercontent.com/MstrThePlague/InterLude/main/compose.yaml
+docker compose pull && docker compose up -d
+docker compose logs | grep "Open the app"
+```
+
+The log gives the app's address, `http://<server>:8642/app/<code>/`. The long code keeps other people on your network out; **Settings › Reset link** makes a new one. Open it on a phone and add it to the Home Screen to keep it as an app. Settings also shows a QR code for opening it on another device.
+
+The server starts playing when a browser asks for it and stops 10 minutes after the last one stops listening. Play and Stop act on the browser you press them in. With a Cast speaker chosen, they start and stop the speaker instead.
+
+**Your network.** Browsers on your LAN reach the server on TCP 8642. Cast speakers need two more things:
+
+- **The stream:** the speakers must be allowed to fetch it from the server on TCP 8642.
+- **Discovery:** the server must see the speakers' multicast DNS, port 5353. On a network split into VLANs, add the server's network to the gateway's mDNS proxy or reflector.
+
+If the server runs a firewall such as ufw, allow those ports in from your networks.
+
+**Away from home.** With Tailscale on the server, serve the app over HTTPS on your tailnet:
+
+```
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8642
+```
+
+Then open `https://<server's tailnet name>:8443/app/<code>/`. Cast speakers still use the LAN address.
+
+**Updating:** `docker compose pull && docker compose up -d`. Each release tag publishes the image as `ghcr.io/mstrtheplague/interlude-server`. To build from a checkout instead: `docker compose up -d --build`.
+
+**Backing up.** Settings, station profiles and learned news jingles live in the `data` volume. To copy them out:
+
+```
+docker run --rm -v interlude_data:/data -v "$PWD":/backup alpine tar czf /backup/interlude-data.tgz -C /data .
+```
+
+The volume is named after the folder `compose.yaml` is in, so for a folder called `interlude` it's `interlude_data`. Run `docker volume ls` to check. A jingle the Mac app has learned can be copied across: put its `profiles/<station>.json` and `.candidates` files into the volume's `profiles` folder and restart.
+
+**Comparing with the Mac.** To check the server against the Mac app, turn on `INTERLUDE_KEEP_RUNNING` in `compose.yaml`; the server then runs the live session all the time. Leave the Mac app playing the same station, and after a few days compare the two event logs:
+
+```
+scripts/compare-events.py "~/Library/Containers/org.benbull.InterLude/Data/Library/Application Support/InterLude/events.jsonl" server-events.jsonl
+```
+
+To get `server-events.jsonl`, run `docker compose cp interlude:/var/lib/interlude/events.jsonl server-events.jsonl`.
 
 ## Where things are kept
 
@@ -103,8 +172,14 @@ Inside the App Sandbox, `Application Support` is the app's own container under `
 
 | Folder | Contents |
 |---|---|
-| `Sources/InterLudeCore` | Everything that isn't user interface: stream handling, MPEG-TS, detection, playout, the local server, the phone remote's page and Cast. |
+| `Sources/InterLudeCore` | Everything that isn't user interface or tied to Apple's frameworks: stream handling, MPEG-TS, detection, playout, the phone remote's page and the Cast protocol. Builds and tests on Linux too. |
+| `Sources/InterLudeApple` | The Mac's implementations of what the core asks the platform for: AAC decoding and encoding, the sound classifier, speech recognition, signal maths, the local server and Cast discovery. |
+| `Sources/InterLudePortable` | Implementations that work away from the Mac, on Linux and Windows: audio decoding with ffmpeg. |
+| `Sources/InterLudeHTTP` | The web server for macOS and Linux, on Hummingbird. |
+| `Sources/InterLudeML` | The server's speech models: YAMNet on ONNX Runtime for speech and music, whisper.cpp for the newsreader. `scripts/yamnet` converts and calibrates YAMNet. |
+| `Sources/InterLudeServer` | `interlude-server`, InterLude as a web app on a Linux host, in progress. `Dockerfile` and `compose.yaml` build and run it. |
 | `Sources/InterLudeApp` | The SwiftUI menu bar app. |
+| `Web` | The server's app icons. Its page is the phone remote's, in `Sources/InterLudeCore/Remote.swift`. |
 | `Tests` | Unit tests for the parts that can be tested without a network or speakers. |
 | `Tools` | Command-line programs used to measure and tune detection (below). |
 | `docs` | Findings from testing, notes on on-demand playback, and checklists for the tests that need ears or hardware. |
