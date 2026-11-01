@@ -1,15 +1,15 @@
 # InterLude
 
-InterLude is a small macOS menu bar app that plays BBC radio about a minute behind live and quietly mutes the news bulletins. It plays on the Mac itself or on Chromecast speakers and groups. It also runs as a web app on a Linux server (see [Running the server](#running-the-server)).
+InterLude is a small macOS menu bar app that plays BBC radio about a minute behind live and quietly mutes the news bulletins. It plays on the Mac itself, on Chromecast speakers and groups, or on Sonos speakers and groups. It also runs as a web app on a Linux server (see [Running the server](#running-the-server)).
 
 I wanted 6 Music in the background all day without the hourly news, so it is tuned for music stations. Speech stations play normally.
 
 <p align="center">
-  <img src="docs/images/mac-playing.png" width="260" alt="The InterLude panel on the Mac playing 6 Music live, with the track, artwork and volume">
-  <img src="docs/images/mac-muted.png" width="260" alt="The panel while a bulletin is muted, with a Not news button">
-  <img src="docs/images/mac-earlier.png" width="260" alt="An earlier programme playing from its start, with two bulletins skipped">
+  <img src="docs/images/mac-playing.png" width="260" alt="The InterLude panel on the Mac playing 6 Music live: the station name large, the track and artwork, and play, volume, station and speaker at the bottom">
+  <img src="docs/images/mac-muted.png" width="260" alt="The panel while a bulletin is muted, glowing pink, with a Not news button">
+  <img src="docs/images/mac-earlier.png" width="260" alt="An earlier programme playing from its start, with two bulletins skipped and the day's other programmes listed below">
 </p>
-<p align="center"><sub>On the Mac: playing live, muting a bulletin, and an earlier programme with the news cut out.</sub></p>
+<p align="center"><sub>On the Mac: playing live, muting a bulletin, and an earlier programme with the news cut out. Phones and the server's web app look the same.</sub></p>
 
 > **Unofficial.** InterLude is not affiliated with the BBC. It relies on stream addresses the BBC does not document and can change at any time. It sends no telemetry: its only network traffic is to BBC servers, and to speakers and browsers on your own network.
 
@@ -17,12 +17,13 @@ I wanted 6 Music in the background all day without the hourly news, so it is tun
 
 - Plays any of 64 BBC stations (national, nations and local) a fixed time behind live (60 seconds by default).
 - Recognises each bulletin as it arrives and replaces it with silence, or with ocean waves, a woodland stream or birdsong if you prefer. When the bulletin ends, the station comes back.
-- Plays on the Mac, on a Chromecast, or on a Cast group, and you can switch speaker while it plays.
+- Plays on the Mac, on a Chromecast or Cast group, or on a Sonos room or group, and you can switch speaker while it plays. Speakers appear and disappear in the list as they join and leave the network, and Sonos groups follow what you set up in the Sonos app.
 - **Earlier** plays a programme from the last 30 days from its start, with the bulletins cut out rather than muted. The last 11 hours come from the live stream; anything older comes from the programme's BBC Sounds episode.
+- One interface everywhere: the Mac's menu bar panel, the phone remote and the server's web app are the same page, so they look and work alike. On a wide window, Earlier and the news sit beside the player.
 - A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi, or from anywhere on your tailnet if the Mac runs Tailscale.
 - Learns a station's news theme from the last few hours of broadcast, the first time you play it (so far proven on 6 Music).
 - Keeps a log of every decision, so a wrong mute can be explained and the rules improved.
-- Runs as a server too: a Docker image for Linux that does all of the above with no Mac, played and controlled from any browser, and casting to Chromecasts itself.
+- Runs as a server too: a Docker image for Linux that does all of the above with no Mac, played and controlled from any browser, and playing on Chromecast and Sonos speakers itself.
 
 ## How it works
 
@@ -40,7 +41,7 @@ Muted segments are replaced one for one with segments carrying the same timestam
 
 ### Earlier programmes
 
-Switch the panel from **Live** to **Earlier**, step back through the days, and pick a programme. It plays from its start:
+Switch the panel from **Live** to **Earlier**, step back through the days, and pick a programme. Looking through Earlier, or another station's programmes, doesn't stop what's playing; back in Live, **Play … live instead** switches to the station live. A picked programme plays from its start:
 
 - **From the live stream** if it began in the last 11 hours or so. The BBC's live origin lists six hours of segments but keeps about eleven, so InterLude fetches them by index.
 - **On demand** if it is older (up to 30 days) and has finished. InterLude asks the BBC's media selector for the episode, opens the HLS stream it offers, and lines the episode's segments up with the time they were broadcast, so the detector works exactly as it does live.
@@ -51,9 +52,26 @@ The details are in [docs/on-demand.md](docs/on-demand.md).
 
 ### Phone remote
 
-Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install: play and stop, volume, station, speaker, whether a bulletin is muted, and the **Not news** and **News got through** buttons. Its **Earlier** switch lists each day's programmes from the last 30 days; tap one to play it from the start, and the phone shows how far in you are and how much news was skipped. On an iPhone, Share › Add to Home Screen keeps it as an icon.
+Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install, and is the same as the Mac's panel: play and stop, volume, station, speaker, favourites, whether a bulletin is muted, recent mutes, and the **Not news** and **News got through** buttons. Its Settings has the station's news options; the Mac's own (start at login, port, the phone remote itself) stay in the Mac's panel. Its **Earlier** switch lists each day's programmes from the last 30 days; tap one to play it from the start, and the phone shows how far in you are and how much news was skipped. On an iPhone, Share › Add to Home Screen keeps it as an icon.
 
-The remote is served by the same small web server the Chromecasts use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. In Live, Play on the phone plays live; in Earlier it plays the programme last picked from its start, or live if none was. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
+The remote is served by the same small web server the speakers use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. In Live, Play on the phone plays live; in Earlier it plays the programme last picked from its start, or live if none was. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
+
+### Sonos speakers
+
+Sonos speakers can't play the HLS playlist a Chromecast or a browser plays, so InterLude gives them one continuous AAC stream made from it, `live.aac` beside `live.m3u8`, and starts it on the speaker as an internet radio station. The stream reads InterLude's own playlist as any player does, so the delay and the muted or skipped news are the same on every speaker. Volume is the group's volume, and a room grouped in the Sonos app plays through its group.
+
+The speaker's own buttons and the Sonos app work alongside InterLude, which asks the speaker every second what it is doing:
+
+- **Volume** changed there moves InterLude's slider within a second or two, and the slider sets the speaker's volume as usual.
+- **Pause or stop** there stops InterLude, as its own Stop would.
+- **Play** there starts InterLude again, if that speaker is the one chosen. It plays what InterLude's Play would, starting afresh about a minute behind live rather than where it was paused, so it takes a few seconds.
+- **Playing something else** there, or regrouping the room away, ends InterLude's playback and says so.
+
+On the Mac, a Sonos speaker on another VLAN whose Bonjour announcements don't reach the Mac can be named by its address:
+
+```
+defaults write org.benbull.InterLude sonosHosts 192.168.1.30
+```
 
 The design, the measurements behind each rule and the mistakes along the way are written up in [docs/archive/findings.md](docs/archive/findings.md).
 
@@ -73,7 +91,7 @@ InterLude is signed but not notarised by Apple (that needs a paid developer acco
 2. Open **System Settings › Privacy & Security** and scroll down to the message about InterLude.
 3. Click **Open Anyway**, confirm with your password or Touch ID, then click **Open**.
 
-You only need to do this once. The first time you look for speakers, macOS also asks to let InterLude find devices on your local network; allow it, or Chromecasts won't appear.
+You only need to do this once. The first time you look for speakers, macOS also asks to let InterLude find devices on your local network; allow it, or Chromecasts and Sonos speakers won't appear.
 
 If you'd rather not run an app downloaded from the internet, build it yourself instead.
 
@@ -106,11 +124,11 @@ Then:
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-path ~/Library/Caches/InterLudeBuild
 ```
 
-To see the panel's states without playing anything, launch with `--demo=playing`, `--demo=muted`, `--demo=upcoming`, `--demo=error`, `--demo=earlier`, `--demo=earlier-past`, `--demo=replay` or `--demo=settings`. Add `--snapshot=<file.png>` to save the window as a picture and quit, as for the screenshots here.
+The Mac's panel is the web app in `Web/`, shown in a web view and served by the app's own local server, so the panel, the phone remote and the server's page are one set of files. To see the panel's states without playing anything, launch with `--demo=playing`, `--demo=muted`, `--demo=upcoming`, `--demo=error`, `--demo=earlier`, `--demo=earlier-past`, `--demo=replay`, `--demo=settings` or `--demo=settings-end`. Add `--snapshot=<file.png>` to save the window as a picture and quit, as for the screenshots here, and `--port <number>` to run beside an installed copy that already uses its port.
 
 ## Running the server
 
-InterLude also runs as a web app on a Linux machine, so it works with no Mac involved: any phone, tablet or computer plays and controls it in a browser, and it can cast to Chromecasts itself. It uses open models in place of Apple's: YAMNet for speech and music and whisper.cpp for the newsreader, both running on the server's CPU. Nothing is sent to a speech service.
+InterLude also runs as a web app on a Linux machine, so it works with no Mac involved: any phone, tablet or computer plays and controls it in a browser, and it can play on Chromecast and Sonos speakers itself. It uses open models in place of Apple's: YAMNet for speech and music and whisper.cpp for the newsreader, both running on the server's CPU. Nothing is sent to a speech service.
 
 <p align="center">
   <img src="docs/images/web-phone.png" width="250" alt="The web app on a phone playing 6 Music live: the station name large, with play, volume, station and speaker in a dock at the bottom">
@@ -121,7 +139,7 @@ InterLude also runs as a web app on a Linux machine, so it works with no Mac inv
 It ships as a Docker image for x86-64 Linux. You need Docker with Compose, and about 1 GB of memory free.
 
 ```
-mkdir interlude && cd interlude
+mkdir -p interlude/config && cd interlude
 curl -fsSLO https://raw.githubusercontent.com/MstrThePlague/InterLude/main/compose.yaml
 docker compose pull && docker compose up -d
 docker compose logs | grep "Open the app"
@@ -129,12 +147,13 @@ docker compose logs | grep "Open the app"
 
 The log gives the app's address, `http://<server>:8642/app/<code>/`. The long code keeps other people on your network out; **Settings › Reset link** makes a new one. Open it on a phone and add it to the Home Screen to keep it as an app. Settings also shows a QR code for opening it on another device.
 
-The server starts playing when a browser asks for it and stops 10 minutes after the last one stops listening. Play and Stop act on the browser you press them in. With a Cast speaker chosen, they start and stop the speaker instead.
+The server starts playing when a browser asks for it and stops 10 minutes after the last one stops listening. Play and Stop act on the browser you press them in. With a speaker chosen, they start and stop the speaker instead, and a Sonos speaker's own Play and Pause buttons and volume work too (see [Sonos speakers](#sonos-speakers)).
 
-**Your network.** Browsers on your LAN reach the server on TCP 8642. Cast speakers need two more things:
+**Your network.** Browsers on your LAN reach the server on TCP 8642. Speakers need two more things:
 
 - **The stream:** the speakers must be allowed to fetch it from the server on TCP 8642.
-- **Discovery:** the server must see the speakers' multicast DNS, port 5353. On a network split into VLANs, add the server's network to the gateway's mDNS proxy or reflector.
+- **Discovery:** the server must see the speakers' multicast DNS, port 5353. On a network split into VLANs, add the server's network to the gateway's mDNS proxy or reflector. The server listens all the time, so speakers appear as they join the network and go when they leave.
+- **Sonos control:** the server talks to Sonos speakers on their TCP port 1400. If multicast DNS can't reach a Sonos speaker, name one with `INTERLUDE_SONOS_HOSTS` in `compose.yaml` (or `--sonos-host`): any one speaker describes all the household's rooms and groups.
 
 If the server runs a firewall such as ufw, allow those ports in from your networks.
 
@@ -144,9 +163,11 @@ If the server runs a firewall such as ufw, allow those ports in from your networ
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8642
 ```
 
-Then open `https://<server's tailnet name>:8443/app/<code>/`. Cast speakers still use the LAN address.
+Then open `https://<server's tailnet name>:8443/app/<code>/`. Speakers still use the LAN address.
 
-**Updating:** `docker compose pull && docker compose up -d`. Each release tag publishes the image as `ghcr.io/mstrtheplague/interlude-server`. To build from a checkout instead: `docker compose up -d --build`.
+**Updating:** `docker compose pull && docker compose up -d`. Each release tag publishes the image as `ghcr.io/mstrtheplague/interlude-server`. Each change to the server on `main` publishes `:edge` too; set `INTERLUDE_TAG=edge` to follow it. To build from a checkout instead: `docker compose up -d --build`. Only the web app's files sit after the Swift build, so a change to the page alone rebuilds in seconds.
+
+**Changing the page or stations without a rebuild.** The `config` folder beside `compose.yaml` can hold a `stations.json` and a `web` folder with `index.html`, `app.css` and `app.js`. Each one there is used in place of the image's own. The server reads them again within a few seconds of a change, carries on playing (unless the playing station's stream address changed, when it starts again), and open pages reload themselves. From a checkout, `scripts/push-config.sh <host>` copies `Web/` and `Data/stations.json` across. Delete a file from `config` to go back to the image's copy.
 
 **Backing up.** Settings, station profiles and learned news jingles live in the `data` volume. To copy them out:
 
@@ -168,32 +189,33 @@ To get `server-events.jsonl`, run `docker compose cp interlude:/var/lib/interlud
 
 | File | What it holds |
 |---|---|
-| `Application Support/InterLude/stations.json` | The station list and stream address template. Edit a station's pool ID here if the BBC changes it. |
+| `Application Support/InterLude/stations.json` | The station list and stream address template. Edit a station's pool ID here if the BBC changes it; the change takes effect within a few seconds. |
+| `Application Support/InterLude/web/` | Optional `index.html`, `app.css` or `app.js` to use in place of the app's own, for trying changes to the panel and phone remote without a rebuild. |
 | `Application Support/InterLude/profiles/` | Per-station settings, bulletin minutes and the learned news theme. |
 | `Application Support/InterLude/events.jsonl` | One line per detected bulletin and per correction. Settings › Export diagnostics zips these up. |
 
 Inside the App Sandbox, `Application Support` is the app's own container under `~/Library/Containers`.
 
-The server keeps the same files in its `data` volume (`/var/lib/interlude` in the container), plus `settings.json`, which holds its settings and the code in the app's link.
+The server keeps the same files in its `data` volume (`/var/lib/interlude` in the container), plus `settings.json`, which holds its settings and the code in the app's link. A station list or web app in its `config` folder (`/etc/interlude`) is used in place of these and the image's own.
 
 ## Project layout
 
 | Folder | Contents |
 |---|---|
-| `Sources/InterLudeCore` | Everything that isn't user interface or tied to Apple's frameworks: stream handling, MPEG-TS, detection, playout, the phone remote's page and the Cast protocol. Builds and tests on Linux too. |
-| `Sources/InterLudeApple` | The Mac's implementations of what the core asks the platform for: AAC decoding and encoding, the sound classifier, speech recognition, signal maths, the local server and Cast discovery. |
+| `Sources/InterLudeCore` | Everything that isn't user interface or tied to Apple's frameworks: stream handling, MPEG-TS, detection, playout, the phone remote's routes and state, the Cast protocol, and Sonos control and its AAC stream. Builds and tests on Linux too. |
+| `Sources/InterLudeApple` | The Mac's implementations of what the core asks the platform for: AAC decoding and encoding, the sound classifier, speech recognition, signal maths, the local server, and Cast and Sonos discovery. |
 | `Sources/InterLudePortable` | Implementations that work away from the Mac, on Linux and Windows: decoding and encoding audio with ffmpeg. |
 | `Sources/InterLudeHTTP` | The web server for macOS and Linux, on Hummingbird. |
 | `Sources/InterLudeML` | The server's speech models: YAMNet on ONNX Runtime for speech and music, whisper.cpp for the newsreader. `scripts/yamnet` converts and calibrates YAMNet. |
-| `Sources/InterLudeCast` | Casting from Linux: a Chromecast client on SwiftNIO and a multicast DNS browser for finding speakers. |
+| `Sources/InterLudeCast` | Casting from Linux: a Chromecast client on SwiftNIO, and a multicast DNS watcher that follows Chromecasts and Sonos speakers as they come and go. |
 | `Sources/COnnxRuntime`, `CWhisper`, `CGGML` | Module maps that let Swift call the ONNX Runtime, whisper.cpp and ggml C libraries. |
 | `Sources/InterLudeServer` | `interlude-server`, InterLude as a web app on a Linux host. `Dockerfile` and `compose.yaml` build and run it; `interlude-server --check <audio>` runs its models on a file. |
-| `Sources/InterLudeApp` | The SwiftUI menu bar app. |
-| `Web` | The server's app icons. Its page is the phone remote's, in `Sources/InterLudeCore/Remote.swift`. |
+| `Sources/InterLudeApp` | The Mac app: the menu bar item and window, which show the web app in a web view, and the model behind it. |
+| `Web` | The web app, InterLude's one interface: `index.html`, `app.css` and `app.js`, served from disk as the Mac's panel, its phone remote and the server's page, plus the server's icons. |
 | `Tests` | Unit tests for the parts that can be tested without a network or speakers. |
 | `Tools` | Command-line programs used to measure and tune detection (below). |
 | `docs` | Notes on on-demand playback, release notes and screenshots. `docs/archive` holds the findings and manual test checklists from early development. |
-| `scripts` | Building and packaging the Mac app, installing the server's native libraries on Linux, preparing YAMNet, comparing two event logs, and `push-web.sh`, which puts a changed web page on a running server without rebuilding its image. |
+| `scripts` | Building and packaging the Mac app, installing the server's native libraries on Linux, preparing YAMNet, comparing two event logs, and `push-config.sh`, which puts the web app and station list on a running server without rebuilding its image. |
 
 ### Tools
 
@@ -206,7 +228,7 @@ Run with `swift run --scratch-path ~/Library/Caches/InterLudeBuild <name>`. Reco
 | `evaluate <csv> [labels.json] [profile.json]` | Replay the speech rule over scores and report accuracy against labelled bulletins. |
 | `ident-check` | Find and test a station's news theme in recordings. `PLATFORM=portable` decodes with ffmpeg and uses the server's signal maths. |
 | `signoff-check` | Transcribe bulletins and report where the newsreader opens and signs off. `WHISPER=<model file>` uses whisper.cpp, as the server does. |
-| `serve <serviceId> [delay] [port]` | A session without the app, for testing with ffmpeg or curl. `REPLAY=<ISO time>` plays from that broadcast time instead; add `VERSION=<pid>` to play that BBC Sounds version on demand and `OFFSET=<seconds>` to start part way in. |
+| `serve <serviceId> [delay] [port]` | A session without the app, for testing with ffmpeg or curl, at `/test/live.m3u8`, or `/test/live.aac` as a Sonos speaker plays it. `REPLAY=<ISO time>` plays from that broadcast time instead; add `VERSION=<pid>` to play that BBC Sounds version on demand and `OFFSET=<seconds>` to start part way in. |
 | `cast-spike list` / `play <device> <url>` | List Cast speakers and groups, or play a stream on one. |
 
 ## Sounds

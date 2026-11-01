@@ -11,9 +11,9 @@ struct ServerSettings: Codable {
     var mode = "live"
     var bitrate = 320_000
     var ambience = "silence"
-    /// "browser", or "cast:" and a speaker's ID.
+    /// "browser", or "cast:" or "sonos:" and a speaker's ID.
     var speaker = "browser"
-    /// The volume for Cast speakers. Each browser keeps its own.
+    /// The volume for speakers. Each browser keeps its own.
     var volume = 0.7
 
     init() {}
@@ -26,7 +26,7 @@ struct ServerSettings: Codable {
         if let m = try? c.decode(String.self, forKey: .mode), m == "live" || m == "earlier" { mode = m }
         if let b = try? c.decode(Int.self, forKey: .bitrate), b == 128_000 || b == 320_000 { bitrate = b }
         if let a = try? c.decode(String.self, forKey: .ambience), Ambience.choices.contains(where: { $0.id == a }) { ambience = a }
-        if let s = try? c.decode(String.self, forKey: .speaker), s == "browser" || s.hasPrefix("cast:") { speaker = s }
+        if let s = try? c.decode(String.self, forKey: .speaker), s == "browser" || s.hasPrefix("cast:") || s.hasPrefix("sonos:") { speaker = s }
         if let v = try? c.decode(Double.self, forKey: .volume), (0...1).contains(v) { volume = v }
     }
 
@@ -43,7 +43,10 @@ struct ServerSettings: Codable {
 /// The server's counterpart of the Mac app's AppModel: owns the one session every browser shares, the station and
 /// Earlier choices, and the settings, and describes them all as the remote's state.
 actor Controller {
-    private let catalogue: Catalogue
+    /// Replaced while running when the station list's file changes; see `use(_:)`.
+    private var catalogue: Catalogue
+    /// The web app's files' version, which open pages compare with their own.
+    private var pageVersion: @Sendable () -> String? = { nil }
     private var profiles: [String: StationProfile] = [:]
     private var settings: ServerSettings
     private let settingsURL: URL
@@ -53,11 +56,17 @@ actor Controller {
     private let ambienceDirectory: URL
     /// Keeps the live session running whether or not anyone listens, for a shadow week beside the Mac.
     private let keepRunning: Bool
-    /// How a Cast device reaches the stream: this machine's LAN address and port.
+    /// How a speaker reaches the stream: this machine's LAN address and port.
     private let castBase: String?
+    /// Sonos speakers to ask about the household besides those multicast DNS finds, for a speaker on another VLAN.
+    private let sonosHosts: [String]
     private var speakers: [CastSpeaker] = []
+    private var sonosGroups: [SonosGroup] = []
+    /// Sonos speakers' addresses as multicast DNS last found them.
+    private var sonosFound: [String] = []
+    private var sonosAsks = 0
     private var searched = false
-    private var cast: CastClient?
+    private var cast: (any CastController)?
     private var castEvents: Task<Void, Never>?
 
     private var session: PlayerSession?
@@ -76,15 +85,20 @@ actor Controller {
     private var scheduleLoading = false
     private var scheduleProblem: String?
     private var scheduleFor: (station: String, day: Int, at: Date)?
+    /// The programme last picked in Earlier, which Play starts there.
     private var replaying: Programme?
+    /// What the session playing or starting was started for: its station, and the programme if it is an earlier one.
+    /// Kept apart from the Live / Earlier choice and the station being browsed, so either view can be looked through
+    /// without stopping what plays.
+    private var source: (station: Station, replay: Programme?)?
 
     /// A session stops after this long with no requests for its stream.
     static let idleLimit: TimeInterval = 600
     static let newsNote = "This server has no speech model, so it can't recognise bulletins and news plays. These settings are kept for when it does."
 
-    init(catalogue: Catalogue, settingsURL: URL, detects: Bool, ambienceDirectory: URL, keepRunning: Bool = false, castBase: String?) {
+    init(catalogue: Catalogue, settingsURL: URL, detects: Bool, ambienceDirectory: URL, keepRunning: Bool = false, castBase: String?, sonosHosts: [String] = []) {
         self.catalogue = catalogue; self.settingsURL = settingsURL; self.detects = detects; self.ambienceDirectory = ambienceDirectory
-        self.keepRunning = keepRunning; self.castBase = castBase
+        self.keepRunning = keepRunning; self.castBase = castBase; self.sonosHosts = sonosHosts
         var s = ServerSettings.load(settingsURL)
         if catalogue.station(s.station) == nil { s.station = catalogue.stations.first?.serviceId ?? s.station }
         settings = s
@@ -95,50 +109,111 @@ actor Controller {
         Task { await self.discover() }
     }
 
-    // MARK: Speakers
+    func setPageVersion(_ f: @escaping @Sendable () -> String?) { pageVersion = f }
 
-    /// Looks for Cast speakers now and every two minutes.
-    private func discover() async {
-        while !Task.isCancelled {
-            let found = await Task.detached { MDNS.browseCast(timeout: 3) }.value
-            if found != speakers || !searched { log("Cast speakers: \(found.isEmpty ? "none found" : found.map(\.name).joined(separator: ", "))") }
-            speakers = found; searched = true
-            try? await Task.sleep(for: .seconds(120))
+    /// Takes a changed station list. What plays carries on, unless its stream's address changed or it was removed.
+    func use(_ c: Catalogue) async {
+        let old = catalogue
+        catalogue = c
+        for st in c.stations where profiles[st.serviceId] == nil { profiles[st.serviceId] = StationProfile.load(st) }
+        if c.station(settings.station) == nil, let first = c.stations.first {
+            settings.station = first.serviceId; saveSettings()
+            replaying = nil; programmes = []
+            if isEarlier { loadSchedule() }
+        }
+        guard let src = source else { return }
+        guard let now = c.station(src.station.serviceId) else { await stop("\(src.station.name) was removed from the station list"); return }
+        if c.playlistURL(now) != old.playlistURL(src.station) {
+            log("\(now.name)'s stream address changed, starting it again")
+            source = (now, src.replay)
+            await restart()
+        } else {
+            source = (now, src.replay)
         }
     }
 
-    private var chosenSpeaker: CastSpeaker? {
-        guard settings.speaker.hasPrefix("cast:") else { return nil }
-        let id = String(settings.speaker.dropFirst(5))
-        return speakers.first { $0.id == id }
+    // MARK: Speakers
+
+    /// Follows Cast and Sonos speakers as they join and leave the network. Sonos rooms are also grouped and ungrouped
+    /// in the Sonos app without any announcement, so the household is asked about every 30 seconds as well.
+    private func discover() async {
+        let watcher = MDNSWatcher()
+        watcher.start()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                await self?.refreshSonos()
+            }
+        }
+        for await found in watcher.updates {
+            if found.cast != speakers || !searched {
+                log("Cast speakers: \(found.cast.isEmpty ? "none found" : found.cast.map(\.name).joined(separator: ", "))")
+            }
+            speakers = found.cast
+            sonosFound = found.sonos
+            await refreshSonos()
+        }
+    }
+
+    /// Asks a Sonos speaker, found or named with --sonos-host, for the household's rooms and groups.
+    private func refreshSonos() async {
+        sonosAsks += 1
+        let ask = sonosAsks, hosts = Array(Set(sonosFound + sonosHosts)).sorted()
+        let groups = hosts.isEmpty ? [] : await Sonos.groups(hosts: hosts)
+        guard ask == sonosAsks else { return }      // a newer question was asked while this one waited
+        if groups != sonosGroups || !searched {
+            log("Sonos speakers: \(groups.isEmpty ? "none found" : groups.map(\.name).joined(separator: ", "))")
+        }
+        sonosGroups = groups; searched = true
+    }
+
+    /// The chosen speaker's controller, name and stream: Sonos can't play HLS, so it gets the AAC stream.
+    private var chosenSpeaker: (controller: () -> any CastController, name: String, stream: String)? {
+        if settings.speaker.hasPrefix("cast:") {
+            let id = String(settings.speaker.dropFirst(5))
+            return speakers.first { $0.id == id }.map { sp in ({ CastClient(speaker: sp) }, sp.name, "live.m3u8") }
+        }
+        if settings.speaker.hasPrefix("sonos:") {
+            let id = String(settings.speaker.dropFirst(6))
+            return sonosGroups.first { $0.id == id }.map { g in ({ SonosController(group: g) }, g.name, AACStream.path) }
+        }
+        return nil
     }
 
     /// Plays the session's stream on the chosen speaker.
     private func startCast() async {
         guard let sp = chosenSpeaker, session != nil else { return }
-        guard let base = castBase, let url = URL(string: "\(base)/stream/live.m3u8") else {
-            errorText = "Can't cast: this server's network address isn't known. Start it with --cast-host."; return
+        guard let base = castBase, let url = URL(string: "\(base)/stream/\(sp.stream)") else {
+            errorText = "Can't play on a speaker: this server's network address isn't known. Start it with --cast-host."; return
         }
         await stopCast()
-        let c = CastClient(speaker: sp)
+        let c = sp.controller()
         cast = c
         do {
             try await c.connect()
-            try await c.load(url: url, title: castTitle)
-            await c.setVolume(settings.volume)
-            log("casting to \(sp.name)")
+            if let sonos = c as? SonosController, await sonos.adopt(url: url) {
+                // Its own Play button asked for the stream, so it is playing already, at its own volume.
+                log("playing on \(sp.name), started from the speaker")
+            } else {
+                try await c.load(url: url, title: castTitle)
+                await c.setVolume(settings.volume)
+                log("playing on \(sp.name)")
+            }
         } catch {
             guard cast === c else { return }
             castProblem("Couldn't play on \(sp.name): \(error.localizedDescription)")
             return
         }
+        let name = sp.name
         castEvents = Task { [weak self] in
             for await e in c.events {
                 guard let self else { return }
                 switch e {
-                case .lost: await self.castProblem("Cast connection lost: \(sp.name) stopped responding.")
-                case .takenOver: await self.castProblem("Another app took over \(sp.name).")
-                case .loadFailed(let m): await self.castProblem("\(sp.name) refused the stream: \(m)")
+                case .lost: await self.castProblem("Speaker connection lost: \(name) stopped responding.")
+                case .takenOver: await self.castProblem("Another app took over \(name).")
+                case .stoppedOnDevice: await self.speakerStopped(c, name)
+                case .volume(let v): await self.speakerVolume(c, v)
+                case .loadFailed(let m): await self.castProblem("\(name) refused the stream: \(m)")
                 }
             }
         }
@@ -150,6 +225,18 @@ actor Controller {
         await c?.stop()
     }
 
+    /// Paused or stopped on the speaker itself: stop, as Stop here would. Its Play button starts it again (`stream`).
+    private func speakerStopped(_ c: any CastController, _ name: String) async {
+        guard cast === c else { return }
+        await stop("paused on \(name)")
+    }
+
+    /// The volume changed on the speaker itself, so the slider follows it.
+    private func speakerVolume(_ c: any CastController, _ v: Double) {
+        guard cast === c else { return }
+        settings.volume = v; saveSettings()
+    }
+
     private func castProblem(_ message: String) {
         guard cast != nil else { return }
         errorText = message
@@ -158,8 +245,8 @@ actor Controller {
     }
 
     private var castTitle: String {
-        if isEarlier, let p = replaying { return "\(p.title) · \(selectedStation?.name ?? "")" }
-        return selectedStation?.name ?? "InterLude"
+        if let p = source?.replay { return "\(p.title) · \(playingStation?.name ?? "")" }
+        return playingStation?.name ?? "InterLude"
     }
 
     /// With keepRunning, starts the live session and starts it again within a minute whenever it stops.
@@ -174,7 +261,14 @@ actor Controller {
     private var selectedStation: Station? { catalogue.station(settings.station) }
     private var isPlaying: Bool { session != nil }
     private var isStarting: Bool { starting != nil }
+    /// Whether the Earlier view is showing, which says nothing about what plays.
     private var isEarlier: Bool { settings.mode == "earlier" }
+    /// Whether the session playing or starting is an earlier programme.
+    private var isReplay: Bool { source?.replay != nil }
+    /// Live is showing, but what plays is an earlier programme or another station, browsed away from in Earlier.
+    private var offersLive: Bool { !isEarlier && source.map { $0.replay != nil || $0.station.serviceId != settings.station } ?? false }
+    /// The station playing or starting, or the one chosen when nothing is.
+    private var playingStation: Station? { source?.station ?? selectedStation }
     private func profile(_ id: String) -> StationProfile { profiles[id] ?? StationProfile() }
 
     private func updateProfile(_ id: String, _ change: (inout StationProfile) -> Void) {
@@ -191,6 +285,20 @@ actor Controller {
     /// Answers the player's requests under /stream/: only the playlist and its segments, never the session's
     /// diagnostics, since these addresses carry no token. Starts the session if it isn't running.
     func stream(_ relative: String) async -> HTTPResponse {
+        // A speaker that can't play HLS reads the session's playlist as any player would, which also keeps the session
+        // from stopping as idle. The stream belongs to the session playing when the speaker asked: once that one stops
+        // it ends, rather than starting another and so playing on the speaker again.
+        if relative == AACStream.path {
+            // With nothing playing, this is the speaker's own Play button: start, and the speaker is taken over as it
+            // is (`startCast`). Only the stream's first request can start anything.
+            if session == nil, starting == nil, settings.speaker.hasPrefix("sonos:") { start() }
+            guard session != nil || starting != nil else {
+                return HTTPResponse(status: 503, contentType: "text/plain", body: Data("Nothing playing.\n".utf8))
+            }
+            lastRequest = Date()
+            let binding = AACStream.Binding()
+            return AACStream.response { [weak self] path in await self?.respond(path, for: binding) ?? AACStream.ended }
+        }
         guard relative == "live.m3u8" || (relative.hasPrefix("seg/") && relative.hasSuffix(".ts")) else { return .notFound }
         lastRequest = Date()
         if let session { return await session.respond(to: relative) }
@@ -204,24 +312,43 @@ actor Controller {
         catch { return HTTPResponse(status: 503, contentType: "text/plain", body: Data("\(friendly(error))\n".utf8), noCache: true) }
     }
 
+    /// Answers a request from a speaker's AAC stream, from the session it belongs to while that one plays. Until
+    /// the first session is there (it is starting) the stream waits; once its session has gone, it ends.
+    private func respond(_ relative: String, for binding: AACStream.Binding) async -> HTTPResponse {
+        guard let s = session else {
+            return binding.session == nil ? HTTPResponse(status: 503, contentType: "text/plain", body: Data()) : AACStream.ended
+        }
+        if binding.session == nil { binding.session = s }
+        guard binding.session === s else { return AACStream.ended }
+        lastRequest = Date()
+        return await s.respond(to: relative)
+    }
+
     // MARK: Playback
 
-    /// Starts a session for the current choice: the station live, or in Earlier the programme picked (the first
-    /// playable one if none was). Returns the start in progress, or nil if there is nothing to play.
+    /// Starts a session for `what`, or for the current choice: the station live, or in Earlier the programme picked
+    /// (the first playable one if none was). Returns the start in progress, or nil if there is nothing to play.
     @discardableResult
-    private func start() -> Task<PlayerSession, Error>? {
+    private func start(_ what: (station: Station, replay: Programme?)? = nil) -> Task<PlayerSession, Error>? {
         if let starting { return starting }
-        guard session == nil, let station = selectedStation else { return nil }
-        if isEarlier && replaying == nil {
-            guard let p = programmes.first(where: Self.canPlay) else { loadSchedule(); return nil }
-            replaying = p
+        guard session == nil else { return nil }
+        let station: Station, replay: Programme?
+        if let what { (station, replay) = what }
+        else {
+            guard let st = selectedStation else { return nil }
+            if isEarlier && replaying == nil {
+                guard let p = programmes.first(where: Self.canPlay) else { loadSchedule(); return nil }
+                replaying = p
+            }
+            (station, replay) = (st, isEarlier ? replaying : nil)
         }
+        source = (station, replay)
         errorText = nil
         var s = SessionSettings(station: station, profile: profile(station.serviceId))
         s.bitrate = settings.bitrate
         s.ambience = ambienceURL
         if !detects { s.muteNews = false }
-        if isEarlier, let p = replaying { s.replay = p; s.onDemand = !Schedule.isPlayable(p) }
+        if let p = replay { s.replay = p; s.onDemand = !Schedule.isPlayable(p) }
         generation += 1
         let gen = generation, catalogue = catalogue, sessionSettings = s
         let t = Task { () throws -> PlayerSession in
@@ -232,7 +359,7 @@ actor Controller {
         }
         starting = t
         lastRequest = Date()
-        log(isEarlier ? "starting \(replaying?.title ?? "") on \(station.name)" : "starting \(station.name), \(Int(s.delaySeconds)) s behind live")
+        log(replay != nil ? "starting \(replay?.title ?? "") on \(station.name)" : "starting \(station.name), \(Int(s.delaySeconds)) s behind live")
         Task { await self.started(t, generation: gen) }
         return t
     }
@@ -248,6 +375,7 @@ actor Controller {
             guard gen == generation else { return }
             starting = nil
             errorText = friendly(error)
+            source = nil
             log("couldn't start: \(errorText ?? "")")
         }
     }
@@ -260,13 +388,16 @@ actor Controller {
         watcher?.cancel(); watcher = nil
         let s = session
         session = nil
+        source = nil
         status = SessionStatus()
         if let s { await s.stop(); log("stopped\(reason.map { ": \($0)" } ?? "")") }
     }
 
+    /// Starts what was playing again, whichever view is showing.
     private func restart() async {
+        let what = source
         await stop()
-        start()
+        start(what)
     }
 
     /// Follows the session once a second, as the Mac's status timer does, and stops it when nobody is listening.
@@ -285,7 +416,7 @@ actor Controller {
     private func tick(_ s: PlayerSession) async -> Bool {
         guard session === s else { return false }
         let st = await s.status()
-        if st.recentBlocks.count != status.recentBlocks.count || st.learningJingle != status.learningJingle, let station = selectedStation {
+        if st.recentBlocks.count != status.recentBlocks.count || st.learningJingle != status.learningJingle, let station = playingStation {
             profiles[station.serviceId] = StationProfile.load(station)
         }
         status = st
@@ -300,7 +431,7 @@ actor Controller {
 
     private func friendly(_ e: Error) -> String {
         if case FetchError.unhealthy(let m) = e { return m }
-        return "Could not start \(selectedStation?.name ?? "the station"): \(e.localizedDescription)"
+        return "Could not start \(playingStation?.name ?? "the station"): \(e.localizedDescription)"
     }
 
     // MARK: Earlier programmes
@@ -340,17 +471,20 @@ actor Controller {
         case .station(let id):
             guard catalogue.station(id) != nil else { return }
             if isEarlier {
+                // Earlier shows the station's programmes, and whatever plays carries on until one is picked.
                 guard id != settings.station else { return }
                 settings.station = id; saveSettings()
                 replaying = nil; programmes = []
-                await stop(); loadSchedule()
+                loadSchedule()
             } else {
-                if id == settings.station && active { return }
+                // Live plays the station, taking over from an earlier programme or another station browsed from.
+                if id == settings.station && active && !offersLive { return }
                 settings.station = id; saveSettings()
                 await stop(); start()
             }
         case .speaker(let id):
-            guard id == "browser" || (id.hasPrefix("cast:") && speakers.contains { "cast:" + $0.id == id }), id != settings.speaker else { return }
+            let known = id == "browser" || speakers.contains { "cast:" + $0.id == id } || sonosGroups.contains { "sonos:" + $0.id == id }
+            guard known, id != settings.speaker else { return }
             settings.speaker = id; saveSettings()
             await stopCast()
             if session != nil { await startCast() }
@@ -360,12 +494,12 @@ actor Controller {
         case .notNews: await session?.notNews()
         case .newsGotThrough:
             await session?.newsGotThrough()
-            if let st = selectedStation { profiles[st.serviceId] = StationProfile.load(st) }
+            if let st = playingStation { profiles[st.serviceId] = StationProfile.load(st) }
         case .earlier(let on):
             let mode = on ? "earlier" : "live"
             guard mode != settings.mode else { return }
+            // Only the view changes: what plays carries on until something else is picked.
             settings.mode = mode; saveSettings()
-            await stop()
             if on { loadSchedule() }
         case .day(let d):
             guard isEarlier, d != scheduleDay else { return }
@@ -377,6 +511,9 @@ actor Controller {
             replaying = p
             await stop(); start()
         case .setting(let s): await apply(s)
+        case .favourite(let id): if catalogue.station(id) != nil { updateProfile(id) { $0.favourite.toggle() } }
+        case .wrong(let id): if let u = UUID(uuidString: id) { await session?.markWrong(id: u) }
+        case .welcomed, .diagnostics, .quit: break      // the Mac's own
         case .resetLink:
             settings.token = RemoteRoutes.newToken(); saveSettings()
             log("link reset; the app is now at \(RemoteRoutes.pagePath(token: settings.token, prefix: RemoteRoutes.appPrefix))")
@@ -389,7 +526,7 @@ actor Controller {
         switch s {
         case .delay(let d):
             updateProfile(id) { $0.delaySeconds = d }
-            if active && !isEarlier { await restart() }
+            if active && !isReplay && source?.station.serviceId == id { await restart() }
         case .muteNews(let on): updateProfile(id) { $0.muteNews = on }; await applyLiveOptions()
         case .jingleOnly(let on): updateProfile(id) { $0.detector.identOnly = on }
         case .shadowMode(let on): updateProfile(id) { $0.shadowMode = on }; await applyLiveOptions()
@@ -401,6 +538,9 @@ actor Controller {
         case .ambience(let a):
             settings.ambience = a; saveSettings()
             await session?.setAmbience(ambienceURL)
+        case .maxMute(let m): updateProfile(id) { $0.detector.maxMuteSeconds = m * 60 }
+        case .slots(let mins): updateProfile(id) { $0.detector.slotMinutes = mins }
+        case .startAtLogin, .keepAwake, .port, .remote: break      // the Mac's own
         }
     }
 
@@ -413,7 +553,7 @@ actor Controller {
 
     /// Passes the station's mute options to a running session, as the Mac does.
     private func applyLiveOptions() async {
-        guard detects, let st = selectedStation else { return }
+        guard detects, let st = playingStation else { return }
         let p = profile(st.serviceId)
         await session?.setLiveOptions(muteNews: p.muteNews, shadowMode: p.shadowMode)
     }
@@ -422,8 +562,8 @@ actor Controller {
 
     func state() -> RemoteState {
         var s = RemoteState()
-        let station = selectedStation
-        let playing = isPlaying, startingNow = isStarting, replay = isEarlier && (playing || startingNow)
+        let station = playingStation
+        let playing = isPlaying, startingNow = isStarting, replay = isReplay
         s.state = startingNow ? "starting" : playing ? (status.muted ? "muted" : (replay ? "earlier" : "live")) : (errorText != nil ? "error" : "off")
         s.stationName = playing || startingNow ? (station?.name ?? "") : (errorText != nil ? "Stopped" : "Not playing")
         s.headline = headline(station)
@@ -431,7 +571,7 @@ actor Controller {
         if isEarlier && !playing && !startingNow, let p = replaying, Self.canPlay(p) {
             s.subheadline = "Play starts \(p.title) from \(p.start.formatted(date: .omitted, time: .shortened))"
         }
-        s.artwork = (playing ? status.nowPlaying?.imageURL : (isEarlier ? replaying?.imageURL : nil))?.absoluteString
+        s.artwork = (playing ? status.nowPlaying?.imageURL : startingNow ? source?.replay?.imageURL : (isEarlier ? replaying?.imageURL : nil))?.absoluteString
         s.error = errorText
         s.playing = playing || startingNow
         s.muted = playing && status.muted
@@ -453,35 +593,47 @@ actor Controller {
         let single = speakers.filter { !$0.isGroup }, groups = speakers.filter(\.isGroup)
         s.speakers = [.init(id: "browser", name: "This browser", detail: nil, kind: "browser")]
             + single.map { .init(id: "cast:" + $0.id, name: $0.name, detail: $0.model.isEmpty ? nil : $0.model, kind: "speaker") }
+            + sonosGroups.filter { !$0.isGroup }.map { .init(id: "sonos:" + $0.id, name: $0.name, detail: $0.detail, kind: "speaker") }
             + groups.map { .init(id: "cast:" + $0.id, name: $0.name, detail: "Speaker group", kind: "group") }
-        if settings.speaker.hasPrefix("cast:"), chosenSpeaker == nil {
+            + sonosGroups.filter(\.isGroup).map { .init(id: "sonos:" + $0.id, name: $0.name, detail: $0.detail, kind: "group") }
+        if settings.speaker != "browser", chosenSpeaker == nil {
             // A speaker chosen before but not seen since: keep showing it, so the choice isn't silently lost.
             s.speakers.append(.init(id: settings.speaker, name: "Speaker not found", detail: nil, kind: "speaker"))
         }
         if !searched { s.speakerNote = "Looking for speakers…" }
-        else if speakers.isEmpty {
-            s.speakerNote = "No Chromecast speakers found. The server needs to see multicast DNS from the speakers' network."
+        else if speakers.isEmpty && sonosGroups.isEmpty {
+            s.speakerNote = "No Chromecast or Sonos speakers found. The server needs to see multicast DNS from the speakers' network, or a Sonos speaker's address in --sonos-host."
         }
         s.mode = settings.mode
-        if isEarlier { s.earlier = earlier(station) }
+        if isEarlier { s.earlier = earlier(selectedStation) }
+        s.offerLive = offersLive
+        if let id = source?.station.serviceId, id != settings.station { s.onAir = id }
         if replay, let r = status.replay { s.replay = replayItem(r) }
         s.stream = "/stream/live.m3u8"
         s.streamID = playing ? streamID : nil
-        s.settings = settingsItem(station)
+        s.settings = settingsItem(selectedStation)
+        s.news = .describe(profile(settings.station), kind: selectedStation?.kind, earlier: replay || (isEarlier && !playing && !startingNow),
+                           ambience: settings.ambience)
+        if playing && !status.recentBlocks.isEmpty {
+            s.recentTitle = replay ? "News in this programme" : "Recent mutes"
+            s.recent = RemoteState.RecentItem.list(status.recentBlocks)
+        }
+        if errorText != nil && !playing && !startingNow { s.recover = ["retry"] }
+        s.pageVersion = pageVersion()
         return s
     }
 
     private func headline(_ station: Station?) -> String {
-        if isStarting, isEarlier, let p = replaying { return p.title }
+        if isStarting, let p = source?.replay { return p.title }
         guard isPlaying else { return station?.name ?? "InterLude" }
         if status.muted { return "News muted" }
         return status.nowPlaying?.title ?? status.nowPlaying?.artist ?? station?.name ?? "Playing"
     }
 
     private func subheadline(_ station: Station?) -> String {
-        if isStarting, isEarlier, let p = replaying { return "Starting from \(p.start.formatted(date: .omitted, time: .shortened))…" }
+        if isStarting, let p = source?.replay { return "Starting from \(p.start.formatted(date: .omitted, time: .shortened))…" }
         if isStarting { return "Starting about a minute behind live…" }
-        guard isPlaying else { return isEarlier ? "Pick a programme below" : "Ready to play" }
+        guard isPlaying else { return isEarlier ? "Pick a programme to play from its start" : "Ready to play" }
         if status.muted { return "Sound returns when the music does" }
         if let np = status.nowPlaying, np.title != nil { return np.artist }
         return station?.name ?? ""
@@ -497,13 +649,13 @@ actor Controller {
         }
         e.loading = scheduleLoading && programmes.isEmpty
         if programmes.isEmpty { e.problem = scheduleProblem }
-        let now = Date(), active = isPlaying || isStarting
+        let now = Date(), playingID = source?.replay?.id
         e.programmes = programmes.map { p in
             let playable = Self.canPlay(p), onNow = p.end > now, chosen = replaying?.id == p.id
             let length = Self.duration(p.end.timeIntervalSince(p.start))
             return .init(id: p.id, title: p.title, detail: playable ? (p.subtitle ?? length) : (onNow ? "On now" : "Not available"),
                          time: p.start.formatted(date: .omitted, time: .shortened), image: p.imageURL?.absoluteString,
-                         playable: playable, onNow: onNow, chosen: chosen, playing: chosen && active)
+                         playable: playable, onNow: onNow, chosen: chosen, playing: playingID == p.id)
         }
         return e
     }
@@ -518,22 +670,15 @@ actor Controller {
     }
 
     private func settingsItem(_ station: Station?) -> RemoteState.SettingsItem {
-        let p = profile(settings.station)
-        let jingle: String
-        if !p.idents.isEmpty { jingle = "Learned" }
-        else {
-            switch p.candidates.count {
-            case 0: jingle = "Not learned yet"
-            case 1, 2: jingle = "Learning: \(p.candidates.count) bulletin\(p.candidates.count == 1 ? "" : "s") heard"
-            default: jingle = "No shared jingle yet (\(p.candidates.count) bulletins)"
-            }
-        }
+        let p = profile(settings.station), music = station?.kind == .music
         return .init(stationName: station?.name ?? settings.station, delay: p.delaySeconds, muteNews: p.muteNews,
-                     jingleOnly: p.detector.identOnly, shadowMode: p.shadowMode, jingle: jingle,
+                     jingleOnly: p.detector.identOnly, shadowMode: p.shadowMode, jingle: p.jingleStatus,
                      canForgetJingle: !p.idents.isEmpty || !p.candidates.isEmpty, newsNote: detects ? nil : Self.newsNote,
                      bitrate: settings.bitrate / 1000, ambience: settings.ambience,
                      ambienceChoices: Ambience.choices.map { [$0.id, $0.name] },
-                     link: RemoteRoutes.pagePath(token: settings.token, prefix: RemoteRoutes.appPrefix))
+                     link: RemoteRoutes.pagePath(token: settings.token, prefix: RemoteRoutes.appPrefix),
+                     maxMute: music ? p.detector.maxMuteSeconds / 60 : nil,
+                     slots: music ? p.detector.slotMinutes.map(String.init).joined(separator: ", ") : nil)
     }
 
     /// The state as server-sent events: sent when it changes, checked every second, with a comment every 15 s so

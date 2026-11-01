@@ -4,6 +4,8 @@ import Foundation
 
 @Suite struct RemoteTests {
     let token = "abc123"
+    /// The checkout's own web app.
+    let files = WebFiles(folders: [URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Web").standardized])
     private func route(_ method: String, _ target: String) -> RemoteRoute? {
         RemoteRoutes.route(HTTPRequest(requestLine: "\(method) \(target) HTTP/1.1")!, token: token)
     }
@@ -132,7 +134,7 @@ import Foundation
         #expect(app("POST", "/app/abc123/api/play") == .command(.play))
         #expect(app("GET", "/remote/abc123/") == nil)
         #expect(route("GET", "/app/abc123/") == nil)
-        let html = String(decoding: RemoteRoutes.page(token: token, prefix: RemoteRoutes.appPrefix).body, as: UTF8.self)
+        let html = String(decoding: RemoteRoutes.page(token: token, prefix: RemoteRoutes.appPrefix, files: files).body, as: UTF8.self)
         #expect(html.contains(#"<base href="/app/abc123/">"#))
     }
 
@@ -157,19 +159,91 @@ import Foundation
     }
 
     @Test func pageCarriesItsBase() {
-        let html = String(decoding: RemoteRoutes.page(token: token).body, as: UTF8.self)
+        let html = String(decoding: RemoteRoutes.page(token: token, files: files).body, as: UTF8.self)
         #expect(html.contains(#"<base href="/remote/abc123/">"#))
         #expect(!html.contains("__BASE__"))
     }
 
     /// iOS 27 shows a letter tile for a fetched apple-touch-icon, so the page carries it inline.
     @Test func pageCarriesItsTouchIcon() {
-        let html = String(decoding: RemoteRoutes.page(token: token, touchIcon: Data([1, 2, 3])).body, as: UTF8.self)
+        let html = String(decoding: RemoteRoutes.page(token: token, touchIcon: Data([1, 2, 3]), files: files).body, as: UTF8.self)
         #expect(html.contains(#"<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,AQID">"#))
         #expect(html.contains(#"<link rel="icon" href="icon.png">"#))
         #expect(!html.contains("__TOUCH_ICON__"))
-        let plain = String(decoding: RemoteRoutes.page(token: token).body, as: UTF8.self)
+        let plain = String(decoding: RemoteRoutes.page(token: token, files: files).body, as: UTF8.self)
         #expect(plain.contains(#"<link rel="apple-touch-icon" sizes="180x180" href="icon.png">"#))
+    }
+
+    @Test func pageAndAssetsComeFromFiles() throws {
+        #expect(route("GET", "/remote/abc123/app.js") == .asset("app.js"))
+        #expect(route("GET", "/remote/abc123/app.css") == .asset("app.css"))
+        #expect(route("POST", "/remote/abc123/app.js") == nil)
+        #expect(route("GET", "/remote/abc123/other.js") == nil)
+        let html = String(decoding: RemoteRoutes.page(token: token, files: files).body, as: UTF8.self)
+        #expect(html.contains(#"<meta name="interlude-version" content="\#(files.version)">"#))
+        #expect(RemoteRoutes.asset("app.css", files: files).contentType.hasPrefix("text/css"))
+        #expect(RemoteRoutes.asset("app.js", files: files).status == 200)
+    }
+
+    /// An override folder replaces a file, a change to it shows in the version, and removing it brings the bundled one back.
+    @Test func overridesWinAndChangeTheVersion() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let layered = WebFiles(folders: [dir] + files.folders)
+        let before = layered.version
+        let css = dir.appendingPathComponent("app.css")
+        try Data("body{}".utf8).write(to: css)
+        #expect(layered.data("app.css") == Data("body{}".utf8))
+        #expect(layered.version != before)
+        try FileManager.default.removeItem(at: css)
+        #expect(layered.data("app.css") == files.data("app.css"))
+        #expect(layered.version == before)
+        #expect(layered.url("../secret") == nil)
+    }
+
+    @Test func newCommandsAndSettings() {
+        let id = "8D3F2C1A-0B4E-4C5D-9E6F-7A8B9C0D1E2F"
+        #expect(route("POST", "/remote/abc123/api/favourite?id=bbc_6music") == .command(.favourite("bbc_6music")))
+        #expect(route("POST", "/remote/abc123/api/wrong?id=\(id)") == .command(.wrong(id)))
+        #expect(route("POST", "/remote/abc123/api/wrong?id=nope") == nil)
+        #expect(route("POST", "/remote/abc123/api/welcomed") == .command(.welcomed))
+        #expect(route("GET", "/remote/abc123/api/quit") == nil)
+        #expect(route("POST", "/remote/abc123/api/setting?k=maxMute&v=12") == .command(.setting(.maxMute(12))))
+        #expect(route("POST", "/remote/abc123/api/setting?k=maxMute&v=30") == nil)
+        #expect(route("POST", "/remote/abc123/api/setting?k=slots&v=30,%200,%2030") == .command(.setting(.slots([0, 30]))))
+        #expect(route("POST", "/remote/abc123/api/setting?k=slots&v=60") == nil)
+        #expect(route("POST", "/remote/abc123/api/setting?k=port&v=9000") == .command(.setting(.port(9000))))
+        #expect(route("GET", "/remote/abc123/qr.png") == .qr)
+    }
+
+    /// Only the Mac's own panel may change the Mac's settings, save diagnostics or quit.
+    @Test func macOnlyCommands() {
+        #expect(RemoteCommand.quit.macOnly && RemoteCommand.diagnostics.macOnly)
+        #expect(RemoteCommand.setting(.port(9000)).macOnly && RemoteCommand.setting(.remote(true)).macOnly)
+        #expect(!RemoteCommand.setting(.delay(60)).macOnly && !RemoteCommand.favourite("x").macOnly && !RemoteCommand.toggle.macOnly)
+        let panel = RemoteRoutes.route(HTTPRequest(requestLine: "POST /panel/abc123/api/quit HTTP/1.1")!, token: token, prefix: RemoteRoutes.panelPrefix)
+        #expect(panel == .command(.quit))
+    }
+
+    @Test func newsCardWording() {
+        var p = StationProfile()
+        #expect(RemoteState.NewsItem.describe(p, kind: .music, earlier: false, ambience: "silence").detail == "Silences bulletins until the music returns.")
+        #expect(RemoteState.NewsItem.describe(p, kind: .music, earlier: true, ambience: "silence").title == "Skip news")
+        let speech = RemoteState.NewsItem.describe(p, kind: .speech, earlier: false, ambience: "silence")
+        #expect(!speech.available && !speech.on)
+        p.muteNews = false
+        #expect(RemoteState.NewsItem.describe(p, kind: .music, earlier: false, ambience: "ocean").detail == "Off. Bulletins will play.")
+    }
+
+    @Test func recentMutesNewestFirstAtMostSix() {
+        var blocks = (0..<8).map { NewsBlock(start: 1_000_000 + Double($0) * 1800, end: 1_000_000 + Double($0) * 1800 + 75, evidence: "t") }
+        blocks[1].falseStart = true
+        blocks[2].end = nil
+        let list = RemoteState.RecentItem.list(blocks)
+        #expect(list.count == 6)
+        #expect(list[0].length == "1 min 15 s" && list[0].kind == "done")
+        #expect(list[1].kind == "notNews" && list[2].kind == "open" && list[2].length == "muting now")
     }
 
     @Test func tokensAreLongAndFresh() {
