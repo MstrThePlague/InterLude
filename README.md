@@ -33,7 +33,9 @@ A bulletin is found in a few ways, all running on the machine itself:
 
 1. **Speech near the hour or half hour.** Apple's built-in sound classifier scores speech and music every 1.5 seconds. Twenty seconds of sustained speech close to a bulletin slot starts a mute.
 2. **The news theme.** InterLude learns the station's news jingle from recent bulletins and starts the mute when it hears it, so the presenter's handover still plays.
-3. **The newsreader's words.** While a bulletin is muted, on-device speech recognition listens for the sign-off ("…your next update's at six thirty", "That's 6 Music News for tonight") and ends the mute there, so trails and the presenter's chat afterwards are not lost. If no sign-off is heard, the mute ends when music returns.
+3. **The newsreader's words.** From a minute before to three minutes after each bulletin slot, on-device speech recognition transcribes the stream as it arrives. The newsreader's opening ("BBC News at five thirty", "Newsbeat, I'm …") starts a mute straight away. A presenter's handover ("here's the news with …") starts one too, but only if speech carries on for ten seconds after it, and never when it's a trail such as "after the news" or "the news is next". While a bulletin is muted, it listens for the sign-off ("…your next update's at six thirty", "That's 6 Music News for tonight") and ends the mute there, so trails and the presenter's chat afterwards are not lost. If no sign-off is heard, the mute ends when music returns.
+
+Wording used across the BBC, such as "BBC News at" and "your next update", works on any station. What a station calls its own news ("Newsbeat", "6 Music News") is listed as `newsNames` in `stations.json`, so a station is added or corrected there rather than in code. Sign-offs are only looked for well into a bulletin: 45 seconds at first, then 60 % of the station's shortest usual bulletin once it has learned a few.
 
 The server version does the same with open models in place of Apple's: YAMNet for speech and music, and whisper.cpp for the newsreader. YAMNet's scores are mapped onto Apple's, so the same rules apply to both.
 
@@ -50,12 +52,6 @@ Because the whole programme already exists, the analysis runs about ten minutes 
 
 The details are in [docs/on-demand.md](docs/on-demand.md).
 
-### Phone remote
-
-Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install, and is the same as the Mac's panel: play and stop, volume, station, speaker, favourites, whether a bulletin is muted, recent mutes, and the **Not news** and **News got through** buttons. Its Settings has the station's news options; the Mac's own (start at login, port, the phone remote itself) stay in the Mac's panel. Its **Earlier** switch lists each day's programmes from the last 30 days; tap one to play it from the start, and the phone shows how far in you are and how much news was skipped. On an iPhone, Share › Add to Home Screen keeps it as an icon.
-
-The remote is served by the same small web server the speakers use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. In Live, Play on the phone plays live; in Earlier it plays the programme last picked from its start, or live if none was. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
-
 ### Sonos speakers
 
 Sonos speakers can't play the HLS playlist a Chromecast or a browser plays, so InterLude gives them one continuous AAC stream made from it, `live.aac` beside `live.m3u8`, and starts it on the speaker as an internet radio station. The stream reads InterLude's own playlist as any player does, so the delay and the muted or skipped news are the same on every speaker. Volume is the group's volume, and a room grouped in the Sonos app plays through its group.
@@ -67,11 +63,13 @@ The speaker's own buttons and the Sonos app work alongside InterLude, which asks
 - **Play** there starts InterLude again, if that speaker is the one chosen. It plays what InterLude's Play would, starting afresh about a minute behind live rather than where it was paused, so it takes a few seconds.
 - **Playing something else** there, or regrouping the room away, ends InterLude's playback and says so.
 
-On the Mac, a Sonos speaker on another VLAN whose Bonjour announcements don't reach the Mac can be named by its address:
+If a Sonos speaker is on another network whose Bonjour announcements don't reach the Mac, such as a separate VLAN for smart devices, give the Mac one speaker's address and it finds the rest from that one.
 
-```
-defaults write org.benbull.InterLude sonosHosts 192.168.1.30
-```
+### Phone remote
+
+Turn on **Settings › Phone remote** and point a phone's camera at the QR code. The remote opens in the phone's browser, with nothing to install, and is the same as the Mac's panel: play and stop, volume, station, speaker, favourites, whether a bulletin is muted, recent mutes, and the **Not news** and **News got through** buttons. Its Settings has the station's news options; the Mac's own (start at login, port, the phone remote itself) stay in the Mac's panel. Its **Earlier** switch lists each day's programmes from the last 30 days; tap one to play it from the start, and the phone shows how far in you are and how much news was skipped. On an iPhone, Share › Add to Home Screen keeps it as an icon.
+
+The remote is served by the same small web server the speakers use. Its address carries a long random code, so other people on the network can't guess it; **Reset link** makes a new one and the old link stops working. The Mac has to be awake with InterLude open. In Live, Play on the phone plays live; in Earlier it plays the programme last picked from its start, or live if none was. If the Mac's firewall is on, macOS asks once whether InterLude may accept incoming connections.
 
 The design, the measurements behind each rule and the mistakes along the way are written up in [docs/archive/findings.md](docs/archive/findings.md).
 
@@ -177,19 +175,11 @@ docker run --rm -v interlude_data:/data -v "$PWD":/backup alpine tar czf /backup
 
 The volume is named after the folder `compose.yaml` is in, so for a folder called `interlude` it's `interlude_data`. Run `docker volume ls` to check. A jingle the Mac app has learned can be copied across: put its `profiles/<station>.json` and `.candidates` files into the volume's `profiles` folder and restart.
 
-**Comparing with the Mac.** To check the server against the Mac app, turn on `INTERLUDE_KEEP_RUNNING` in `compose.yaml`; the server then runs the live session all the time. Leave the Mac app playing the same station, and after a few days compare the two event logs:
-
-```
-scripts/compare-events.py ~/"Library/Containers/org.benbull.InterLude/Data/Library/Application Support/InterLude/events.jsonl" server-events.jsonl
-```
-
-To get `server-events.jsonl`, run `docker compose cp interlude:/var/lib/interlude/events.jsonl server-events.jsonl`.
-
 ## Where things are kept
 
 | File | What it holds |
 |---|---|
-| `Application Support/InterLude/stations.json` | The station list and stream address template. Edit a station's pool ID here if the BBC changes it; the change takes effect within a few seconds. |
+| `Application Support/InterLude/stations.json` | The station list and stream address template. Edit a station's pool ID here if the BBC changes it, or its `newsNames` to teach it what the station calls its news; the change takes effect within a few seconds. |
 | `Application Support/InterLude/web/` | Optional `index.html`, `app.css` or `app.js` to use in place of the app's own, for trying changes to the panel and phone remote without a rebuild. |
 | `Application Support/InterLude/profiles/` | Per-station settings, bulletin minutes and the learned news theme. |
 | `Application Support/InterLude/events.jsonl` | One line per detected bulletin and per correction. Settings › Export diagnostics zips these up. |
@@ -214,22 +204,20 @@ The server keeps the same files in its `data` volume (`/var/lib/interlude` in th
 | `Web` | The web app, InterLude's one interface: `index.html`, `app.css` and `app.js`, served from disk as the Mac's panel, its phone remote and the server's page, plus the server's icons. |
 | `Tests` | Unit tests for the parts that can be tested without a network or speakers. |
 | `Tools` | Command-line programs used to measure and tune detection (below). |
-| `docs` | Notes on on-demand playback, release notes and screenshots. `docs/archive` holds the findings and manual test checklists from early development. |
-| `scripts` | Building and packaging the Mac app, installing the server's native libraries on Linux, preparing YAMNet, comparing two event logs, and `push-config.sh`, which puts the web app and station list on a running server without rebuilding its image. |
+| `docs` | Notes on on-demand playback, release notes and screenshots. `docs/archive` holds the measurements and reasoning from early development. |
+| `scripts` | Building and packaging the Mac app, installing the server's native libraries on Linux, preparing YAMNet, and `push-config.sh`, which puts the web app and station list on a running server without rebuilding its image. |
 
 ### Tools
 
-Run with `swift run --scratch-path ~/Library/Caches/InterLudeBuild <name>`. Recordings are for personal testing and are kept out of git.
+Run with `swift run --scratch-path ~/Library/Caches/InterLudeBuild <name>` from the checkout. Each tool's source begins with its full usage. Recordings are for personal testing and are kept out of git.
 
 | Tool | Use |
 |---|---|
 | `record <serviceId> <hoursAgo> <minutes> <dir>` | Save segments from the BBC's six hour rewind window. |
 | `classify <dir> <csv>` | Speech and music scores for a recording. `CLASSIFIER=yamnet:<models dir>` scores with the server's YAMNet instead (`YAMNET_RAW=1` before calibration). |
 | `evaluate <csv> [labels.json] [profile.json]` | Replay the speech rule over scores and report accuracy against labelled bulletins. |
-| `ident-check` | Find and test a station's news theme in recordings. `PLATFORM=portable` decodes with ffmpeg and uses the server's signal maths. |
-| `signoff-check` | Transcribe bulletins and report where the newsreader opens and signs off. `WHISPER=<model file>` uses whisper.cpp, as the server does. |
-| `serve <serviceId> [delay] [port]` | A session without the app, for testing with ffmpeg or curl, at `/test/live.m3u8`, or `/test/live.aac` as a Sonos speaker plays it. `REPLAY=<ISO time>` plays from that broadcast time instead; add `VERSION=<pid>` to play that BBC Sounds version on demand and `OFFSET=<seconds>` to start part way in. |
-| `cast-spike list` / `play <device> <url>` | List Cast speakers and groups, or play a stream on one. |
+| `ident-check <dir>:<start>,… …` | Find and test a station's news theme in recordings, given bulletin start times from the event log. `PLATFORM=portable` decodes with ffmpeg and uses the server's signal maths. |
+| `signoff-check <dir>:<start>,<end> …` | Transcribe bulletins and report where the newsreader opens and signs off. `WHISPER=<model file>` uses whisper.cpp, as the server does. |
 
 ## Sounds
 
