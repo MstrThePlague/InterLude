@@ -43,6 +43,8 @@ struct Options {
     var ffmpeg: URL?
     var castHost = ProcessInfo.processInfo.environment["INTERLUDE_CAST_HOST"]
     var sonosHosts = Options.addresses(ProcessInfo.processInfo.environment["INTERLUDE_SONOS_HOSTS"] ?? "")
+    /// Names the stream may be asked for by, besides the ones `HTTPRequest.hostIsLocal` always accepts.
+    var allowHosts = Options.addresses(ProcessInfo.processInfo.environment["INTERLUDE_ALLOW_HOSTS"] ?? "")
     /// An audio file to run the models on, for `--check`.
     var check: URL?
 
@@ -66,6 +68,7 @@ struct Options {
             case "--ffmpeg": ffmpeg = URL(fileURLWithPath: try value())
             case "--cast-host": castHost = try value()
             case "--sonos-host": sonosHosts += Options.addresses(try value())
+            case "--allow-host": allowHosts += Options.addresses(try value())
             case "--check": check = URL(fileURLWithPath: try value())
             default: throw UsageError("unknown option \(args[i])")
             }
@@ -189,6 +192,7 @@ do {
     }
     try watchStations(bundled: opt.stations, config: configStations, controller: controller)
 
+    let streamHosts = opt.allowHosts + [opt.castHost, ProcessInfo.processInfo.hostName].compactMap { $0 }
     // Routes: a health check for Docker, static files (hls.js, the QR code library, icons), the stream the browsers
     // and speakers play (no token, but only the playlist and segments), and the app itself under its token.
     let server = HTTPServer(port: opt.port, events: { req in
@@ -198,7 +202,12 @@ do {
     }) { req in
         if req.path == "/healthz" { return text(200, "ok\n") }
         if req.path.hasPrefix("/static/") { return staticFile(String(req.path.dropFirst("/static/".count)), in: web) }
-        if req.path.hasPrefix("/stream/") { return await controller.stream(String(req.path.dropFirst("/stream/".count))) }
+        if req.path.hasPrefix("/stream/") {
+            // The stream has no token, so a website elsewhere must not be able to reach it by pointing its own name
+            // at this server.
+            guard req.hostIsLocal(orOneOf: streamHosts) else { return text(403, "Ask for the stream by this server's address.\n") }
+            return await controller.stream(String(req.path.dropFirst("/stream/".count)))
+        }
         let token = await controller.token
         guard let route = RemoteRoutes.route(req, token: token, prefix: prefix) else {
             return req.path == "/" ? text(404, "InterLude: open the link shown in the server's log.\n") : .notFound

@@ -21,6 +21,8 @@ services:
       TZ: Europe/London
       # The address Cast speakers fetch the stream from, if the server picks the wrong one.
       # INTERLUDE_CAST_HOST: "192.168.1.50"
+      # Other names the stream may be asked for by, such as a reverse proxy's. See "Behind another name" in the README.
+      # INTERLUDE_ALLOW_HOSTS: "radio.example.org"
       # Sonos speakers to ask about the household, for when multicast DNS doesn't reach them. One is enough.
       # INTERLUDE_SONOS_HOSTS: "192.168.1.60"
 

@@ -17,6 +17,14 @@ public final class LocalServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "interlude.server")
     public let port: UInt16
     private let handler: @Sendable (HTTPRequest) async -> HTTPResponse
+    /// Connections open now. Only touched on `queue`.
+    private var open = 0
+    /// The most connections held open at once; more are refused. A household's players and pages use a handful.
+    static let maxConnections = 64
+    /// How long a connection may stay silent before its request arrives. [s]
+    public static let requestTimeout = 10.0
+    /// `HTTPResponse.securityHeaders` as header lines.
+    private static let securityLines = HTTPResponse.securityHeaders.map { "\($0.name): \($0.value)\r\n" }.joined()
 
     /// - Parameters:
     ///   - port: The TCP port to listen on, on every interface.
@@ -37,10 +45,21 @@ public final class LocalServer: @unchecked Sendable {
     public func stop() { listener?.cancel(); listener = nil }
 
     /// Answers one request per connection: the players ask for small files, so keep-alive isn't worth the complexity.
-    /// Only the request line is read; headers are ignored.
+    /// Only the request line is read; headers are ignored. A connection that sends nothing for `requestTimeout` is
+    /// dropped, and no more than `maxConnections` are held, so idle connections can't tie the server up.
     private func accept(_ c: NWConnection) {
+        guard open < Self.maxConnections else { c.cancel(); return }
+        open += 1
+        // Called on `queue`, once the connection has ended for any reason.
+        c.stateUpdateHandler = { [weak self] state in
+            if case .cancelled = state { self?.open -= 1 }
+            if case .failed = state { c.cancel() }
+        }
         c.start(queue: queue)
+        var asked = false
+        queue.asyncAfter(deadline: .now() + Self.requestTimeout) { if !asked { c.cancel() } }
         c.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [handler] data, _, _, err in
+            asked = true
             guard let data, err == nil, let text = String(data: data, encoding: .utf8) else { c.cancel(); return }
             let first = text.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
             guard var req = HTTPRequest(requestLine: first) else {
@@ -56,7 +75,7 @@ public final class LocalServer: @unchecked Sendable {
             Task {
                 let response = await handler(req)
                 if let stream = response.stream { Self.send(stream, contentType: response.contentType, head: head, on: c); return }
-                var header = "HTTP/1.1 \(response.status) \(response.status == 200 ? "OK" : "Error")\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
+                var header = "HTTP/1.1 \(response.status) \(response.status == 200 ? "OK" : "Error")\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n" + Self.securityLines
                 if response.noCache { header += "Cache-Control: no-cache\r\n" }
                 header += "\r\n"
                 var out = Data(header.utf8); if !head { out.append(response.body) }
@@ -67,7 +86,7 @@ public final class LocalServer: @unchecked Sendable {
 
     /// Sends a body with no end, such as the AAC stream for a Sonos speaker, until either side stops.
     private static func send(_ stream: AsyncStream<Data>, contentType: String, head: Bool, on c: NWConnection) {
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nCache-Control: no-cache\r\nConnection: close\r\n\(securityLines)\r\n"
         c.send(content: Data(header.utf8), completion: .contentProcessed { _ in })
         guard !head else { c.send(content: nil, isComplete: true, completion: .contentProcessed { _ in c.cancel() }); return }
         Task {

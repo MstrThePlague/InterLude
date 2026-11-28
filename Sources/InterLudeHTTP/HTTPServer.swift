@@ -48,20 +48,29 @@ public struct HTTPServer: Sendable {
             if let authority = request.head.authority { req.headers["host"] = authority }
             if let stream = await events(req) {
                 let headers: HTTPFields = [.contentType: "text/event-stream", .cacheControl: "no-cache"]
-                return Response(status: .ok, headers: headers,
+                return Response(status: .ok, headers: Self.secured(headers),
                                 body: ResponseBody(asyncSequence: stream.map { ByteBuffer(string: $0) }))
             }
             let response = await handler(req)
             if let stream = response.stream {
                 let headers: HTTPFields = [.contentType: response.contentType, .cacheControl: "no-cache"]
-                return Response(status: .ok, headers: headers,
+                return Response(status: .ok, headers: Self.secured(headers),
                                 body: req.method == "HEAD" ? ResponseBody() : ResponseBody(asyncSequence: stream.map { ByteBuffer(bytes: $0) }))
             }
             var headers: HTTPFields = [.contentType: response.contentType, .accessControlAllowOrigin: "*"]
             if response.noCache { headers[.cacheControl] = "no-cache" }
             headers[.contentLength] = String(response.body.count)
             let body = req.method == "HEAD" ? ResponseBody() : ResponseBody(byteBuffer: ByteBuffer(bytes: response.body))
-            return Response(status: .init(code: response.status), headers: headers, body: body)
+            return Response(status: .init(code: response.status), headers: Self.secured(headers), body: body)
+        }
+
+        /// `headers` with `HTTPResponse.securityHeaders` added.
+        private static func secured(_ headers: HTTPFields) -> HTTPFields {
+            var headers = headers
+            for (name, value) in InterLudeCore.HTTPResponse.securityHeaders {
+                if let field = HTTPFields.Element.Name(name) { headers[field] = value }
+            }
+            return headers
         }
     }
 }

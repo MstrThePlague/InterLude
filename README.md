@@ -171,6 +171,8 @@ sudo tailscale serve --bg --https=8443 http://127.0.0.1:8642
 
 Then open `https://<server's tailnet name>:8443/app/<code>/`. Speakers still use the LAN address.
 
+**Behind another name.** The stream has no code in its address, because speakers must be able to fetch it. So that a website elsewhere can't reach it through your browser, the server only answers for the stream when asked by an IP address, a name with no dot, a name ending in `.local`, `.lan`, `.internal` or `.home.arpa`, or a Tailscale name. If you put the server behind a reverse proxy under a name of your own, list it in `INTERLUDE_ALLOW_HOSTS` in `compose.yaml` (or `--allow-host`), or the page will load but not play.
+
 **Updating:** `docker compose pull && docker compose up -d`. Each release tag publishes the image as `ghcr.io/mstrtheplague/interlude-server`. Each change to the server on `main` publishes `:edge` too; set `INTERLUDE_TAG=edge` to follow it. To build from a checkout instead: `docker compose up -d --build`. Only the web app's files sit after the Swift build, so a change to the page alone rebuilds in seconds.
 
 **Changing the page or stations without a rebuild.** The `config` folder beside `compose.yaml` can hold a `stations.json` and a `web` folder with `index.html`, `app.css` and `app.js`. Each one there is used in place of the image's own. The server reads them again within a few seconds of a change, carries on playing (unless the playing station's stream address changed, when it starts again), and open pages reload themselves. From a checkout, `scripts/push-config.sh <host>` copies `Web/` and `Data/stations.json` across. Delete a file from `config` to go back to the image's copy.

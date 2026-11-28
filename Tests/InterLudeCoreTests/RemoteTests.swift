@@ -24,6 +24,22 @@ import Foundation
         #expect(HTTPRequest(requestLine: "GET") == nil)
     }
 
+    @Test func streamHostsMustBeLocal() {
+        func local(_ host: String?, _ names: [String] = []) -> Bool {
+            HTTPRequest(path: "/stream/live.m3u8", headers: host.map { ["host": $0] } ?? [:]).hostIsLocal(orOneOf: names)
+        }
+        for host in ["192.168.1.50:8642", "10.0.0.2", "[fe80::1]:8642", "localhost:8642", "ubu-app-server:8642", "Mac.local:8642",
+                     "server.lan", "nas.home.arpa", "server.tail896e40.ts.net:8443", "server.ts.net."] {
+            #expect(local(host), "\(host)")
+        }
+        #expect(local(nil))                                             // a speaker that sends no Host
+        // A website's own name, however it is dressed up.
+        for host in ["evil.example:8642", "192.168.1.50.evil.example", "1.2.3.4.5", "999.1.1.1", "localhost.evil.example", "ts.net.evil.example"] {
+            #expect(!local(host), "\(host)")
+        }
+        #expect(local("radio.example.org", ["Radio.example.org"]))      // a reverse proxy's name, allowed by hand
+    }
+
     @Test func recognisesTailscaleAddresses() {
         #expect(Tailnet.isTailscale("100.100.1.2"))
         #expect(Tailnet.isTailscale("100.64.0.1"))
