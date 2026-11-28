@@ -1,6 +1,6 @@
 # Converts Google's YAMNet (Apache 2.0) from TensorFlow Hub to ONNX for interlude-server, and checks that ONNX Runtime
 # gives the same scores as TensorFlow. Run by scripts/yamnet/convert.sh inside a throwaway Python container.
-import csv, sys
+import csv, hashlib, io, sys, tarfile, tempfile, urllib.request
 import numpy as np
 import tensorflow as tf
 import tensorflow_hub as hub
@@ -9,7 +9,15 @@ import onnxruntime as ort
 from tensorflow.python.framework.convert_to_constants import convert_variables_to_constants_v2
 
 out = sys.argv[1]
-model = hub.load("https://tfhub.dev/google/yamnet/1")
+# The model is downloaded here, not by hub.load, so that it can be checked against a SHA-256 before it is loaded.
+MODEL_URL = "https://tfhub.dev/google/yamnet/1?tf-hub-format=compressed"
+MODEL_SHA256 = "b80da2a1a56926fb0767205051a200dd7b3beaf3ea1ea126c42a53943996e5e0"
+archive = urllib.request.urlopen(MODEL_URL).read()
+if hashlib.sha256(archive).hexdigest() != MODEL_SHA256:
+    sys.exit("checksum mismatch for " + MODEL_URL)
+model_dir = tempfile.mkdtemp()
+tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz").extractall(model_dir, filter="data")
+model = hub.load(model_dir)
 
 @tf.function(input_signature=[tf.TensorSpec([None], tf.float32, name="waveform")])
 def scores(waveform):
