@@ -7,12 +7,16 @@ on:
   push:
   pull_request:
 
+# The jobs only read the checkout, so the token gets nothing more.
+permissions:
+  contents: read
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: apt-get update && apt-get install -y --no-install-recommends ffmpeg pkg-config curl cmake build-essential
       - run: scripts/install-linux-deps.sh
       - run: swift test
@@ -20,8 +24,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: compnerd/gha-setup-swift@main
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # main on 2026-11-28
         with:
           branch: swift-6.2-release
           tag: 6.2-RELEASE

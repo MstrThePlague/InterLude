@@ -192,8 +192,9 @@ do {
     // Routes: a health check for Docker, static files (hls.js, the QR code library, icons), the stream the browsers
     // and speakers play (no token, but only the playlist and segments), and the app itself under its token.
     let server = HTTPServer(port: opt.port, events: { req in
-        guard RemoteRoutes.route(req, token: await controller.token, prefix: prefix) == .events else { return nil }
-        return controller.events()
+        let token = await controller.token
+        guard RemoteRoutes.route(req, token: token, prefix: prefix) == .events else { return nil }
+        return controller.events(token: token)
     }) { req in
         if req.path == "/healthz" { return text(200, "ok\n") }
         if req.path.hasPrefix("/static/") { return staticFile(String(req.path.dropFirst("/static/".count)), in: web) }

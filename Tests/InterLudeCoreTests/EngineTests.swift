@@ -159,14 +159,33 @@ let hour: Double = 1_791_781_200 - (1_791_781_200.truncatingRemainder(dividingBy
     #expect(Array(framed[4..<8]) == [0x08, 0x00, 0x12, 0x08])
 }
 
+@Test func castRejectsImpossibleLengths() {
+    // A string field whose varint length is 2^63 or more, which once trapped converting to Int.
+    #expect(CastWire.decode([0x12] + Array(repeating: 0xFF, count: 9) + [0x01]) == nil)
+    // A length that fits Int but runs past the end of the message.
+    #expect(CastWire.decode([0x12, 0x05, 0x61]) == nil)
+}
+
+@Test func castOversizedFrameEmptiesTheBuffer() {
+    let good = CastWire.encode(source: "a", destination: "b", namespace: "n", payload: "1")
+    var buffer = Array(good) + [0xFF, 0xFF, 0xFF, 0xFF, 0x00]            // then a header announcing 4 GB
+    #expect(CastWire.takeMessages(from: &buffer) == nil)
+    #expect(buffer.isEmpty)
+    // A frame of exactly the limit is still waited for.
+    let limit = CastWire.maxFrame
+    buffer = [UInt8(limit >> 24), UInt8((limit >> 16) & 0xFF), UInt8((limit >> 8) & 0xFF), UInt8(limit & 0xFF)]
+    #expect(CastWire.takeMessages(from: &buffer)?.isEmpty == true)
+    #expect(buffer.count == 4)
+}
+
 @Test func castFramesSplitAcrossReads() throws {
     let one = CastWire.encode(source: "a", destination: "b", namespace: "n", payload: "1")
     let two = CastWire.encode(source: "a", destination: "b", namespace: "n", payload: "2")
     var buffer = Array(one) + Array(two.prefix(5))
-    #expect(CastWire.takeMessages(from: &buffer).map(\.payload) == ["1"])
+    #expect(CastWire.takeMessages(from: &buffer)?.map(\.payload) == ["1"])
     #expect(buffer.count == 5)                                          // the partial frame waits for the rest
     buffer += Array(two.dropFirst(5))
-    #expect(CastWire.takeMessages(from: &buffer).map(\.payload) == ["2"])
+    #expect(CastWire.takeMessages(from: &buffer)?.map(\.payload) == ["2"])
     #expect(buffer.isEmpty)
 }
 

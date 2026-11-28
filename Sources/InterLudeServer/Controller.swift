@@ -684,16 +684,23 @@ actor Controller {
                   link: RemoteRoutes.pagePath(token: settings.token, prefix: RemoteRoutes.appPrefix))
     }
 
+    /// The state, or nil once the link has been reset since `token` was current. One call, so a reset can't fall
+    /// between the check and the state, which carries the link.
+    private func state(ifToken token: String) -> RemoteState? { settings.token == token ? state() : nil }
+
     /// The state as server-sent events: sent when it changes, checked every second, with a comment every 15 s so
-    /// proxies keep the connection open.
-    nonisolated func events() -> AsyncStream<String> {
+    /// proxies keep the connection open. The stream ends when the link is reset, so a page holding the old link
+    /// never receives the new one; it reconnects with the old token and is refused.
+    ///
+    /// - Parameter token: The token the request was let in with.
+    nonisolated func events(token: String) -> AsyncStream<String> {
         AsyncStream { continuation in
             let task = Task {
                 var last = Data(), quietSeconds = 0
                 // Sorted, so the same state always encodes the same and only changes are sent.
                 let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-                while !Task.isCancelled {
-                    let json = (try? encoder.encode(await self.state())) ?? Data("{}".utf8)
+                while !Task.isCancelled, let state = await self.state(ifToken: token) {
+                    let json = (try? encoder.encode(state)) ?? Data("{}".utf8)
                     if json != last {
                         continuation.yield("data: \(String(decoding: json, as: UTF8.self))\n\n")
                         last = json; quietSeconds = 0

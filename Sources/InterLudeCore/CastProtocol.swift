@@ -131,9 +131,11 @@ public enum CastWire {
             switch wireType {
             case 0: guard readVarint() != nil else { return nil }
             case 2:
-                guard let length = readVarint(), position + Int(length) <= bytes.count else { return nil }
-                let text = String(decoding: bytes[position..<(position + Int(length))], as: UTF8.self)
-                position += Int(length)
+                // Compared as UInt64, since a length of 2^63 or more would trap in Int and a large one overflow the sum.
+                guard let length = readVarint(), length <= UInt64(bytes.count - position) else { return nil }
+                let end = position + Int(length)
+                let text = String(decoding: bytes[position..<end], as: UTF8.self)
+                position = end
                 switch field {
                 case 2: message.source = text
                 case 3: message.destination = text
@@ -147,15 +149,21 @@ public enum CastWire {
         return message
     }
 
+    /// The longest frame accepted. [bytes] A device's messages are a few kilobytes of JSON; without a limit, a
+    /// rogue one could announce a 4 GB frame and have the buffer grow until it arrived.
+    public static let maxFrame = 64 * 1024
+
     /// Takes every complete frame off the front of `buffer`.
     ///
     /// - Parameter buffer: Bytes read from the connection. Complete frames are removed; a partial frame stays for
-    ///   the next read.
-    /// - Returns: The decoded messages, in order. Frames that don't decode are dropped.
-    public static func takeMessages(from buffer: inout [UInt8]) -> [Message] {
+    ///   the next read. Emptied when a frame is longer than `maxFrame`.
+    /// - Returns: The decoded messages, in order, or nil if a frame is longer than `maxFrame`, when the caller
+    ///   should close the connection. Frames that don't decode are dropped.
+    public static func takeMessages(from buffer: inout [UInt8]) -> [Message]? {
         var messages: [Message] = []
         while buffer.count >= 4 {
             let length = Int(buffer[0]) << 24 | Int(buffer[1]) << 16 | Int(buffer[2]) << 8 | Int(buffer[3])
+            guard length <= maxFrame else { buffer.removeAll(); return nil }
             guard buffer.count >= 4 + length else { break }
             if let message = decode(Array(buffer[4..<(4 + length)])) { messages.append(message) }
             buffer.removeFirst(4 + length)

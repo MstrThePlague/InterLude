@@ -234,16 +234,21 @@ public final class DirectCastController: CastController, @unchecked Sendable {
     private func receiveLoop() {
         connection?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isDone, error in
             guard let self else { return }
-            if let data { self.buffer += data; self.handleMessages() }
-            if error != nil || isDone { self.eventContinuation.yield(.lost); return }
+            // An oversized frame ends the connection, as an error does.
+            let sound = data.map { self.buffer += $0; return self.handleMessages() } ?? true
+            if !sound { self.connection?.cancel() }
+            if !sound || error != nil || isDone { self.eventContinuation.yield(.lost); return }
             self.receiveLoop()
         }
     }
 
     /// Acts on every complete message received: answers pings, notices closing and takeovers, records the position,
     /// and hands answers to their waiters.
-    private func handleMessages() {
-        for message in CastWire.takeMessages(from: &buffer) {
+    ///
+    /// - Returns: False if the device sent a frame too long to be a Cast message.
+    private func handleMessages() -> Bool {
+        guard let messages = CastWire.takeMessages(from: &buffer) else { return false }
+        for message in messages {
             guard let data = message.payload.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let type = object["type"] as? String
@@ -262,5 +267,6 @@ public final class DirectCastController: CastController, @unchecked Sendable {
                 waiter(.success(JSONBox(object)))
             }
         }
+        return true
     }
 }

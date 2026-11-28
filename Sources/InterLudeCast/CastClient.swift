@@ -136,10 +136,12 @@ public final class CastClient: CastController, @unchecked Sendable {
     /// Bytes from the device, or nil when the channel closed.
     private func received(_ bytes: [UInt8]?) {
         guard let bytes else { eventContinuation.yield(.lost); return }
-        let messages = lock.withLock { () -> [CastWire.Message] in
+        let messages = lock.withLock { () -> [CastWire.Message]? in
             buffer += bytes
             return CastWire.takeMessages(from: &buffer)
         }
+        // A frame too long to be a Cast message: close the channel, which reports the speaker lost.
+        guard let messages else { lock.withLock { channel }?.close(promise: nil); return }
         for message in messages { handle(message) }
     }
 
