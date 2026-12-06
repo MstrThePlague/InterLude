@@ -15,12 +15,12 @@ I wanted 6 Music in the background all day without the hourly news, so it is tun
 
 ## What it does
 
-- Plays any of 64 BBC stations (national, nations and local) a fixed time behind live (60 seconds by default, and never less). The station list has a search field, so a local station is a few letters away.
+- Plays any of 64 BBC stations (national, nations and local) a fixed time behind live (60 seconds by default, and never less).
 - Recognises each bulletin as it arrives and replaces it with silence, or with ocean waves, a woodland stream or birdsong if you prefer. When the bulletin ends, the station comes back.
-- Plays on the Mac, on a Chromecast or Cast group, or on a Sonos room or group, and you can switch speaker while it plays. Speakers appear and disappear in the list as they join and leave the network, and Sonos groups follow what you set up in the Sonos app.
+- Plays on a local machine (MacOS / Linux), on a Chromecast or Cast group, or on a Sonos room or group, and you can switch speaker while it plays. Speakers appear and disappear in the list as they join and leave the network, and Sonos groups follow what you set up in the Sonos app.
 - **Earlier** plays a programme from the last 30 days, with the bulletins cut out rather than muted. Stop it and Play carries on where you left off; tap the progress bar to move to any point. The last 11 hours come from the live stream; anything older comes from the programme's BBC Sounds episode.
-- One interface everywhere: the Mac's menu bar panel, the phone remote and the server's web app are the same page, so they look and work alike. On a wide window, Earlier and the news sit beside the player.
-- A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi, or from anywhere on your tailnet if the Mac runs Tailscale.
+- One interface everywhere: the Mac's menu bar panel, the phone remote and the server's web app are the same page, so they look and work alike.
+- A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi, or from anywhere on your tailnet.
 - Learns a station's news theme from the last few hours of broadcast, the first time you play it (so far proven on 6 Music).
 - Keeps a log of every decision, so a wrong mute can be explained and the rules improved.
 - Runs as a server too: a Docker image for Linux that does all of the above with no Mac, played and controlled from any browser, and playing on Chromecast and Sonos speakers itself.
