@@ -1,71 +1,82 @@
-// Draws the InterLude app icon (a pause between radio waves) and writes Resources/AppIcon.icns.
-// Run: swift scripts/make-icon.swift
+// Draws the InterLude app icon: the app's four-bar meter with one beat muted, on its dark ground and Aurora glow.
+// Writes Resources/AppIcon.icns, and Web/icon.png and Web/touch-icon.png for a phone's Home Screen.
+// Run from the repository root: swift scripts/make-icon.swift
 import AppKit
 
-func draw(size: CGFloat) -> NSImage {
-    NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
-        let s = size / 1024
-        let ctx = NSGraphicsContext.current!.cgContext
-        // macOS icon grid: 824 pt body centred in 1024, with a soft shadow.
-        let body = CGRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s)
-        let path = CGPath(roundedRect: body, cornerWidth: 185 * s, cornerHeight: 185 * s, transform: nil)
+let colourSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+func colour(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
+    let red = CGFloat(hex >> 16 & 255) / 255, green = CGFloat(hex >> 8 & 255) / 255, blue = CGFloat(hex & 255) / 255
+    return CGColor(colorSpace: colourSpace, components: [red, green, blue, alpha])!
+}
+
+/// A glow that fades smoothly to nothing at `radius`.
+func glow(_ ctx: CGContext, _ hex: Int, _ alpha: CGFloat, at centre: CGPoint, radius: CGFloat) {
+    let stops: [CGColor] = (0...16).map { i in
+        let t = CGFloat(i) / 16
+        let fade: CGFloat = (1 - t) * (1 - t) * (1 + 2 * t)
+        return colour(hex, alpha * fade)
+    }
+    let gradient = CGGradient(colorsSpace: colourSpace, colors: stops as CFArray, locations: nil)!
+    ctx.drawRadialGradient(gradient, startCenter: centre, startRadius: 0, endCenter: centre, endRadius: radius, options: [])
+}
+
+/// The artwork, edge to edge in a 1024-unit square. The colours are those of Web/app.css in the dark.
+func drawArtwork(_ ctx: CGContext) {
+    ctx.setFillColor(colour(0x0a0a0f))
+    ctx.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+    glow(ctx, 0x8b00ff, 0.62, at: CGPoint(x: 560, y: 1060), radius: 940)
+    glow(ctx, 0x0080ff, 0.34, at: CGPoint(x: 40, y: 860), radius: 720)
+    let heights: [CGFloat] = [350, 580, 132, 450], width: CGFloat = 132, pitch: CGFloat = 190
+    for (i, height) in heights.enumerated() {
+        let x = 512 + (CGFloat(i) - 1.5) * pitch
+        let bar = CGRect(x: x - width / 2, y: 512 - height / 2, width: width, height: height)
+        ctx.setFillColor(i == 2 ? colour(0xff1493) : colour(0x5fe3d8))   // the muted beat is pink, as in the app
+        ctx.addPath(CGPath(roundedRect: bar, cornerWidth: width / 2, cornerHeight: width / 2, transform: nil))
+        ctx.fillPath()
+    }
+}
+
+/// A PNG of the icon, `side` pixels square.
+///
+/// - Parameters:
+///   - side: The width and height [px].
+///   - macOS: True for a rounded body with a margin and shadow. False for edge to edge with no alpha channel, as
+///     phones cut their own corners.
+func png(side: Int, macOS: Bool) -> Data {
+    let alpha: CGImageAlphaInfo = macOS ? .premultipliedLast : .noneSkipLast
+    let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: colourSpace,
+                        bitmapInfo: alpha.rawValue)!
+    let scale = CGFloat(side) / 1024
+    ctx.scaleBy(x: scale, y: scale)
+    if macOS {
+        // macOS icon grid: 824 pt body centred in 1024, with a soft shadow. Shadows ignore the scale, so apply it here.
+        let body = CGRect(x: 100, y: 100, width: 824, height: 824)
+        let path = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 28 * s, color: NSColor.black.withAlphaComponent(0.35).cgColor)
-        ctx.addPath(path); ctx.setFillColor(NSColor.black.cgColor); ctx.fillPath()
+        ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 28 * scale, color: colour(0, 0.35))
+        ctx.addPath(path); ctx.setFillColor(colour(0x0a0a0f)); ctx.fillPath()
         ctx.restoreGState()
-        ctx.saveGState()
         ctx.addPath(path); ctx.clip()
-        let colours = [NSColor(red: 0.16, green: 0.20, blue: 0.62, alpha: 1).cgColor,
-                       NSColor(red: 0.38, green: 0.22, blue: 0.78, alpha: 1).cgColor,
-                       NSColor(red: 0.05, green: 0.62, blue: 0.70, alpha: 1).cgColor] as CFArray
-        let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colours, locations: [0, 0.55, 1])!
-        ctx.drawLinearGradient(g, start: CGPoint(x: body.minX, y: body.maxY), end: CGPoint(x: body.maxX, y: body.minY), options: [])
-        // Soft top highlight
-        let hl = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                            colors: [NSColor.white.withAlphaComponent(0.18).cgColor, NSColor.white.withAlphaComponent(0).cgColor] as CFArray, locations: [0, 1])!
-        ctx.drawLinearGradient(hl, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.midY), options: [])
-
-        let c = CGPoint(x: 512 * s, y: 512 * s)
-        // Pause bars
-        ctx.setFillColor(NSColor.white.cgColor)
-        for dx in [-52.0, 52.0] {
-            let bar = CGRect(x: c.x + CGFloat(dx) * s - 30 * s, y: c.y - 120 * s, width: 60 * s, height: 240 * s)
-            ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 30 * s, cornerHeight: 30 * s, transform: nil)); ctx.fillPath()
-        }
-        // Waves either side, fading outwards
-        ctx.setLineCap(.round)
-        for (i, r) in [180.0, 258.0, 336.0].enumerated() {
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent([0.95, 0.7, 0.45][i]).cgColor)
-            ctx.setLineWidth(40 * s)
-            let span = CGFloat.pi / 4.6
-            ctx.addArc(center: c, radius: CGFloat(r) * s, startAngle: -span, endAngle: span, clockwise: false); ctx.strokePath()
-            ctx.addArc(center: c, radius: CGFloat(r) * s, startAngle: .pi - span, endAngle: .pi + span, clockwise: false); ctx.strokePath()
-        }
-        ctx.restoreGState()
-        return true
+        ctx.translateBy(x: 100, y: 100)
+        ctx.scaleBy(x: 824.0 / 1024, y: 824.0 / 1024)
     }
+    drawArtwork(ctx)
+    return NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!
 }
 
-let fm = FileManager.default
 let set = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("AppIcon.iconset")
-try? fm.removeItem(at: set); try! fm.createDirectory(at: set, withIntermediateDirectories: true)
+try? FileManager.default.removeItem(at: set)
+try! FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
 for base in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let px = CGFloat(base * scale)
-        let img = draw(size: px)
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(px), pixelsHigh: Int(px), bitsPerSample: 8, samplesPerPixel: 4,
-                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        img.draw(in: NSRect(x: 0, y: 0, width: px, height: px))
-        NSGraphicsContext.restoreGraphicsState()
-        let name = scale == 1 ? "icon_\(base)x\(base).png" : "icon_\(base)x\(base)@2x.png"
-        try! rep.representation(using: .png, properties: [:])!.write(to: set.appendingPathComponent(name))
-    }
+    try! png(side: base, macOS: true).write(to: set.appendingPathComponent("icon_\(base)x\(base).png"))
+    try! png(side: base * 2, macOS: true).write(to: set.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
 }
-let p = Process()
-p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-p.arguments = ["-c", "icns", set.path, "-o", "Resources/AppIcon.icns"]
-try! p.run(); p.waitUntilExit()
-try? fm.copyItem(at: set.appendingPathComponent("icon_512x512@2x.png"), to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("AppIcon-preview.png"))
-print("wrote Resources/AppIcon.icns")
+let iconutil = Process()
+iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+iconutil.arguments = ["-c", "icns", set.path, "-o", "Resources/AppIcon.icns"]
+try! iconutil.run(); iconutil.waitUntilExit()
+guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
+try! png(side: 512, macOS: false).write(to: URL(fileURLWithPath: "Web/icon.png"))
+try! png(side: 180, macOS: false).write(to: URL(fileURLWithPath: "Web/touch-icon.png"))
+print("wrote Resources/AppIcon.icns, Web/icon.png and Web/touch-icon.png")

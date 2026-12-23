@@ -187,26 +187,13 @@ extension AppModel {
     }
 
     /// The app icon as a 512 px PNG for the manifest and `icon.png`.
-    static let remoteIcon = remoteIconPNG(side: 512)
+    static let remoteIcon = webIcon("icon.png")
     /// The 180 px Home Screen icon. iOS 27 ignores a fetched apple-touch-icon, so the page carries this one inline.
-    static let remoteTouchIcon = remoteIconPNG(side: 180)
+    static let remoteTouchIcon = webIcon("touch-icon.png")
 
-    /// The icon's body without the macOS margin, on black with no alpha channel, so the phone's own rounded mask
-    /// has nothing transparent to fill.
-    private static func remoteIconPNG(side: Int) -> Data {
-        guard let colourSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: colourSpace,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return Data() }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        NSColor.black.setFill()
-        NSRect(x: 0, y: 0, width: side, height: side).fill()
-        // The macOS icon grid puts an 824 pt body in a 1024 pt canvas.
-        let full = CGFloat(side) * 1024 / 824, inset = (full - CGFloat(side)) / 2
-        NSApp.applicationIconImage?.draw(in: NSRect(x: -inset, y: -inset, width: full, height: full))
-        NSGraphicsContext.restoreGraphicsState()
-        guard let image = context.makeImage() else { return Data() }
-        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) ?? Data()
+    /// An icon kept beside the web app's files, or empty if none of its folders has it.
+    private static func webIcon(_ name: String) -> Data {
+        webFiles.folders.lazy.compactMap { try? Data(contentsOf: $0.appendingPathComponent(name)) }.first ?? Data()
     }
 }
 
