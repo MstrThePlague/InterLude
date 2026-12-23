@@ -211,7 +211,7 @@ The server keeps the same files in its `data` volume (`/var/lib/interlude` in th
 | `Sources/COnnxRuntime`, `CWhisper`, `CGGML` | Module maps that let Swift call the ONNX Runtime, whisper.cpp and ggml C libraries. |
 | `Sources/InterLudeServer` | `interlude-server`, InterLude as a web app on a Linux host. `Dockerfile` and `compose.yaml` build and run it; `interlude-server --check <audio>` runs its models on a file. |
 | `Sources/InterLudeApp` | The Mac app: the menu bar item and window, which show the web app in a web view, and the model behind it. |
-| `Web` | The web app, InterLude's one interface: `index.html`, `app.css` and `app.js`, served from disk as the Mac's panel, its phone remote and the server's page, plus the server's icons. |
+| `Web` | The web app, InterLude's one interface: `index.html`, `app.css` and `app.js`, served from disk as the Mac's panel, its phone remote and the server's page, plus the Home Screen icons (drawn by `scripts/make-icon.swift`). |
 | `Tests` | Unit tests for the parts that can be tested without a network or speakers. `Tests/Corpus` holds labelled recordings as classifier scores (numbers only, no audio), which the tests replay the speech rule over on every push, failing if it does worse than the figures recorded. |
 | `Tools` | Command-line programs used to measure and tune detection (below). |
 | `docs` | Notes on on-demand playback, release notes and screenshots. `docs/archive` holds the measurements and reasoning from early development. |
