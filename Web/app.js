@@ -205,6 +205,7 @@ function render(s) {
   $("correct").hidden = !s.canCorrect;
   renderLearning(s.learning);
   renderRecent(s);
+  renderTiles(s);
   const alert = $("alert");
   if (s.justSkipped != null) {
     alert.hidden = false; $("notNews").hidden = true;
@@ -419,6 +420,32 @@ function matches(st, query) {
   const words = (st.name + " " + (st.group || "")).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(q => words.some(w => w.startsWith(q)));
 }
+/** Chooses a station. In Earlier it shows its programmes; in Live it plays, taking over from an earlier programme. */
+async function pickStation(id) {
+  if (playsHere() && state.mode !== "earlier" && !here) playHere();
+  if (id !== state.station || state.offerLive || (!state.playing && state.mode !== "earlier")) await send("station", { id });
+}
+let shownTiles = "";
+/** Fills the stations card tablets and wide windows show in Live: favourites, then the national stations. */
+function renderTiles(s) {
+  $("stations").hidden = s.mode === "earlier";
+  const national = s.stations.filter(x => !x.favourite && x.group === "National");
+  const shown = [...s.stations.filter(x => x.favourite), ...national];
+  // The station chosen is always there, even a local one that isn't a favourite.
+  const chosen = s.stations.find(x => x.id === s.station);
+  if (chosen && !shown.includes(chosen)) shown.unshift(chosen);
+  const key = JSON.stringify([shown, s.station]);
+  if (key === shownTiles) return;
+  shownTiles = key;
+  $("stationTiles").replaceChildren(...shown.map(st => {
+    const b = document.createElement("button"); b.className = "tile"; b.setAttribute("aria-pressed", st.id === s.station ? "true" : "false");
+    const badge = document.createElement("div"); badge.className = "badge"; badge.setAttribute("aria-hidden", "true"); paintBadge(badge, st);
+    const name = document.createElement("span"); name.className = "name"; name.textContent = st.name;
+    b.append(badge, name);
+    b.addEventListener("click", () => pickStation(st.id));
+    return b;
+  }));
+}
 /** Fills the station sheet: favourites first, then each group, narrowed by the search field. */
 function renderStations() {
   const list = $("stationList"), scroll = list.scrollTop;
@@ -439,12 +466,7 @@ function renderStations() {
     list.append(title(name));
     for (const st of items) {
       const badge = document.createElement("div"); badge.className = "badge"; paintBadge(badge, st);
-      const row = option(st.name, null, st.id === state.station, badge, async () => {
-        $("stationSheet").close();
-        if (playsHere() && state.mode !== "earlier" && !here) playHere();
-        // In Earlier a station shows its programmes; in Live it plays, taking over from an earlier programme.
-        if (st.id !== state.station || state.offerLive || (!state.playing && state.mode !== "earlier")) await send("station", { id: st.id });
-      });
+      const row = option(st.name, null, st.id === state.station, badge, () => { $("stationSheet").close(); pickStation(st.id); });
       row.append(star(st));
       list.append(row);
     }
@@ -504,13 +526,15 @@ $("volume").addEventListener("input", e => {
 });
 // Opens a sheet with focus on its contents, so Done isn't ringed as if tabbed to.
 function showSheet(id) { const d = $(id); d.showModal(); d.querySelector(".sheet-body").focus({ preventScroll: true }); }
-$("quickStation").addEventListener("click", () => {
+function openStations() {
   if (!state) return;
   $("stationFilter").value = "";
   renderStations(); showSheet("stationSheet");
   // With a mouse, typing searches at once; on a touch screen the keyboard waits for a tap on the field.
   if (matchMedia("(pointer: fine)").matches) $("stationFilter").focus({ preventScroll: true });
-});
+}
+$("quickStation").addEventListener("click", openStations);
+$("allStations").addEventListener("click", openStations);
 $("stationFilter").addEventListener("input", () => { if (state) { renderStations(); $("stationList").scrollTop = 0; } });
 // Return picks the only station left, as a tap on it would.
 $("stationFilter").addEventListener("keydown", e => {
@@ -579,9 +603,10 @@ $("seek").addEventListener("keydown", e => {
   const from = seekWanted ?? state.replay.heard;
   seekTo(e.key === "Home" ? 0 : from + (e.key === "ArrowRight" ? step : -step));
 });
-/** Scrolls the Earlier list into view where it sits below the player, as on a phone, and not where it sits beside it. */
+/** Scrolls the Earlier list into view on a phone, where it starts below the first screen. Wider layouts show it already,
+    and leave out the button that points to it. */
 function showList() {
-  if (getComputedStyle(dock).position === "fixed") $("earlier").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (getComputedStyle($("toList")).display !== "none") $("earlier").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 // Counts from the day last asked for, so quick taps each move a day before the Mac has answered.
 async function stepDay(by) {
@@ -853,7 +878,8 @@ const dock = $("dock");
 /** Keeps room at the foot of the page for the dock, when it is fixed there. */
 function fitDock() {
   const fixed = getComputedStyle(dock).position === "fixed";
-  const h = fixed ? dock.getBoundingClientRect().height : 0;
+  // Its height, and the gap beneath it where it floats, as on an upright iPad.
+  const h = fixed ? dock.getBoundingClientRect().height + (parseFloat(getComputedStyle(dock).bottom) || 0) : 0;
   document.documentElement.style.setProperty("--dock-h", h + "px");
   document.body.style.paddingBottom = fixed ? (h + 16) + "px" : "";
 }

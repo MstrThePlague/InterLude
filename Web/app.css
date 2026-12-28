@@ -136,7 +136,7 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 
 .tolist:active { background: var(--press); }
 .tolist svg { width: 1rem; height: 1rem; }
 .earlier { scroll-margin-top: 16px; }
-@media (min-width: 900px) { .tolist { display: none; } }
+.stations { display: none; }
 .secondary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 14px; min-height: 3.25rem; }
 .link { color: var(--accent); font-weight: 600; padding: 10px 0; min-height: 2.75rem; }
 .secondary small { color: var(--muted); font-size: 0.765rem; text-align: right; }
@@ -283,17 +283,81 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
   .aurora { display: none; }
   .card, .vbtn { background: var(--card-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
-/* Wide screens: the player is a column the height of the window, its dock at the foot, and Earlier, the news and recent
-   mutes run beside it. Sheets open as a panel on the right rather than over the player. */
-@media (min-width: 900px) {
-  main { max-width: 1060px; display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); gap: 14px 32px; align-items: start; }
+/* Tablets and wide windows come in two shapes. "Stacked", an iPad held upright: the artwork and station across the top,
+   everything else beneath, and the dock a single row floating at the foot. "Side by side", an iPad on its side or a
+   desktop window: the player is a column the height of the window, with the rest beside it. A phone on its side is too
+   short for the first, so it is left out by height. The two queries below never both match; keep them in step. */
+@media (min-width: 700px) and (max-width: 899px) and (min-height: 600px), (min-width: 900px) and (max-width: 1100px) and (orientation: portrait) {
+  body { padding-top: var(--top); padding-left: max(28px, env(safe-area-inset-left)); padding-right: max(28px, env(safe-area-inset-right)); }
+  main { max-width: 900px; gap: 20px; }
+  .bigname { font-size: clamp(2.1rem, 6.4vw, 3.4rem); }
+  .col.player { min-height: 0; padding-bottom: 0; gap: 20px; }
+  /* The empty rows at each end centre the words against the artwork, however many lines are showing. */
+  .now.card { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 1fr repeat(8, auto) 1fr; column-gap: 1.75rem; }
+  .now.card > * { grid-column: 2; }
+  .now .eq { grid-row: 2; } .now .eyebrow { grid-row: 3; } .now .bigname { grid-row: 4; } .now .nptext { grid-row: 5; grid-column: 2; }
+  .now .lede { grid-row: 6; } .now .startnote { grid-row: 7; } .now .golive { grid-row: 8; justify-self: start; } .now .startover { grid-row: 9; justify-self: start; }
+  .now .progress { grid-row: 11; grid-column: 1 / -1; margin-top: 1.5rem; }
+  :root .now .np { display: contents; }
+  :root.idle .nptext { display: none; }
+  .art { --art: clamp(12rem, 30vw, 19rem); grid-column: 1; grid-row: 1 / -1; align-self: center; }
+  /* One row where the names have room, and two where they don't: a narrower window, or larger text. */
+  .dock { flex-flow: row wrap; align-items: center; gap: .8rem 1.25rem; width: min(100% - 56px, 900px);
+    bottom: max(16px, env(safe-area-inset-bottom)); padding: .8rem; border: 1px solid var(--glass-line); border-radius: 1.75rem;
+    box-shadow: 0 12px 40px -12px rgba(0,0,0,.45); }
+  .dock .alert { flex: 1 0 100%; }
+  .dock .transport { flex: 1 1 17rem; min-width: 0; }
+  /* Fades the page out behind the floating dock, so nothing shows in the gap beneath it. */
+  body::after { content: ""; position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: calc(var(--dock-h, 7rem) + 1.5rem); pointer-events: none;
+    background: linear-gradient(transparent, var(--bg) 70%); }
+  .quick { flex: 1.2 1 22rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chip { min-height: 3.6rem; }
+  .stations { display: block; }
+  .tolist { display: none; }
+  /* Sheets sit in the middle, as iPad apps' do. */
+  dialog { margin: auto; max-width: 560px; max-height: 80vh; border-radius: 18px; }
+}
+@media (min-width: 900px) and (orientation: landscape), (min-width: 1101px) {
+  body { padding-top: var(--top); padding-left: max(28px, env(safe-area-inset-left)); padding-right: max(28px, env(safe-area-inset-right)); }
+  main { max-width: 1240px; display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 14px 32px; align-items: start; }
   main > .banner, main > .welcome { grid-column: 1 / -1; }
   main > footer, main > .plainrow { grid-column: 2; }
-  .col.player { position: sticky; top: 16px; height: calc(100vh - 32px); height: calc(100svh - 32px); min-height: 0; padding-bottom: 0; }
-  .dock { position: static; transform: none; width: auto; margin-top: auto; border-radius: 1.75rem; border: 1px solid var(--glass-line); }
-  .col.side { padding-top: 3.6rem; }
+  .col.player { --foot: max(16px, env(safe-area-inset-bottom)); position: sticky; top: var(--top);
+    height: calc(100vh - var(--top) - var(--foot)); height: calc(100svh - var(--top) - var(--foot)); min-height: max-content; padding-bottom: 0; }
+  .bigname { font-size: clamp(2.1rem, 4.4vw, 3.4rem); margin-bottom: .9rem; }
+  .eq { height: 1.4rem; margin-bottom: .6rem; }
+  .quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dock { position: static; transform: none; width: auto; margin-top: auto; padding: 1rem; border-radius: 1.75rem; border: 1px solid var(--glass-line); }
+  /* The artwork takes whatever height the words and the dock leave, and goes when that is too little to be worth it. */
+  :root .now .np { display: contents; }
+  :root.idle .nptext { display: none; }
+  .artwrap { order: -1; flex: 1 1 0; min-height: 0; display: flex; align-items: flex-start; container-type: size; }
+  .art { --art: min(100cqw, 100cqh - 1.25rem, 30rem); margin: auto 0 1.25rem; }
+  @container (max-height: 6.25rem) { .art { display: none; } }
+  .stations { display: block; }
+  .tolist { display: none; }
   dialog { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(480px, 46vw); max-width: none; border-radius: 18px 0 0 18px; }
 }
+/* The space above the page in both. iPadOS blurs a band below the status bar as well as behind it, so a Home Screen app
+   starts lower than the safe area alone asks. */
+:root { --top: max(16px, calc(env(safe-area-inset-top) + 20px)); }
+/* What both share: artwork large enough to be looked at, and names in the dock no taller than two lines. */
+@media (min-width: 700px) and (min-height: 600px) {
+  .chip .name span { font-size: .9rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .art { border-radius: 18px; box-shadow: 0 18px 50px -18px rgba(0,0,0,.6); }
+  .art::before { display: block; }
+  h1 { font-size: 1.35rem; }
+  /* At this size the station's short name would show through the muted icon. */
+  :root[data-mood="muted"] #artText { visibility: hidden; }
+}
+/* The stations beside or beneath the player, where there is room for them; phones have the Station button. */
+.stations-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 14px; }
+.stations-head h2 { margin: 0; font-size: 1rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 4px; padding: 0 8px 8px; }
+.tile { min-width: 0; display: flex; align-items: center; gap: .7rem; min-height: 3.25rem; padding: .4rem .5rem; border-radius: 12px; font-weight: 600; text-align: left; }
+.tile .name { min-width: 0; flex: 1; line-height: 1.2; overflow-wrap: break-word; }
+.tile[aria-pressed="true"] { background: var(--chip); }
+.tile:active { background: var(--press); }
 .set { display: flex; align-items: center; gap: 12px; padding: 12px 14px; min-height: 52px; }
 .set + .set { border-top: 1px solid var(--line); }
 .set .label { flex: 1; min-width: 0; }

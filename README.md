@@ -19,7 +19,7 @@ I wanted 6 Music in the background all day without the hourly news, so it is tun
 - Recognises each bulletin as it arrives and replaces it with silence, or with ocean waves, a woodland stream or birdsong if you prefer. When the bulletin ends, the station comes back.
 - Plays on a local machine (MacOS / Linux), on a Chromecast or Cast group, or on a Sonos room or group, and you can switch speaker while it plays. Speakers appear and disappear in the list as they join and leave the network, and Sonos groups follow what you set up in the Sonos app.
 - **Earlier** plays a programme from the last 30 days, with the bulletins cut out rather than muted. Stop it and Play carries on where you left off; tap the progress bar to move to any point. The last 11 hours come from the live stream; anything older comes from the programme's BBC Sounds episode.
-- One interface everywhere: the Mac's menu bar panel, the phone remote and the server's web app are the same page, so they look and work alike.
+- One interface everywhere: the Mac's menu bar panel, the phone remote and the server's web app are the same page, so they look and work alike. On an iPad or in a wide window it lays itself out to use the space, with your favourites and the national stations a tap away.
 - A phone remote: scan a QR code and control InterLude from a phone on the same Wi-Fi, or from anywhere on your tailnet.
 - Learns a station's news theme from the last few hours of broadcast, the first time you play it (so far proven on 6 Music).
 - Keeps a log of every decision, so a wrong mute can be explained and the rules improved.
@@ -137,10 +137,13 @@ The Mac's panel is the web app in `Web/`, shown in a web view and served by the 
 InterLude also runs as a web app on a Linux machine, so it works with no Mac involved: any phone, tablet or computer plays and controls it in a browser, and it can play on Chromecast and Sonos speakers itself. It uses open models in place of Apple's: YAMNet for speech and music and whisper.cpp for the newsreader, both running on the server's CPU. Nothing is sent to a speech service.
 
 <p align="center">
-  <img src="docs/images/web-phone.png" width="250" alt="The web app on a phone playing 6 Music live: the station name large, with play, volume, station and speaker in a dock at the bottom">
-  <img src="docs/images/web-desktop.png" width="560" alt="The web app on a computer, playing an earlier programme with two bulletins skipped, beside the Skip news switch and the day's programme list">
+  <img src="docs/images/web-phone.png" width="220" alt="The web app on a phone playing 6 Music live: the station name large, with play, volume, station and speaker in a dock at the bottom">
+  <img src="docs/images/web-ipad.png" width="330" alt="The web app on an iPad held upright: large artwork beside the station name, then the Mute news switch and a grid of stations, with the controls in a bar at the foot">
 </p>
-<p align="center"><sub>In a browser: on a phone, and on a computer with today's programmes beside an earlier one.</sub></p>
+<p align="center">
+  <img src="docs/images/web-desktop.png" width="620" alt="The web app on an iPad on its side or a computer: the player on the left, with the Mute news switch, recent mutes and a grid of stations beside it">
+</p>
+<p align="center"><sub>In a browser: on a phone, on an iPad held upright, and on an iPad on its side or a computer.</sub></p>
 
 It ships as a Docker image for x86-64 Linux. You need Docker with Compose, and about 1 GB of memory free.
 
